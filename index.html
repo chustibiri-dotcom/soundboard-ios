@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Botonera</title>
+<meta name="description" content="Botonera de sonidos para iPhone y iPad: toca un botón y suena. Con sonidos de serie, buscador en bancos y creación con inteligencia artificial.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' blob: https://api.venice.ai https://freesound.org https://cdn.freesound.org https://api.openverse.org https://commons.wikimedia.org https://upload.wikimedia.org; media-src 'self' blob: https://cdn.freesound.org https://freesound.org https://upload.wikimedia.org; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#E4E1D9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1E1D1B" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Botonera">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="iconos/app-180.png">
+<link rel="icon" href="iconos/app-192.png" type="image/png">
+<link rel="preload" href="fuentes/sofia-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="screen">
+    <p id="now">Botonera</p>
+    <div class="vu" aria-hidden="true"><i id="vu"></i></div>
+  </div>
+  <button id="edit" class="key" type="button" aria-pressed="false">Editar</button>
+  <button id="settings" class="key round" type="button" aria-label="Ajustes"><svg class="glyph" aria-hidden="true"><use href="#g-gear"/></svg></button>
+</header>
+
+<nav id="tabs" class="tabs" role="tablist" aria-label="Categorías"></nav>
+
+<main id="board" class="board">
+  <div id="grid" class="grid" role="tabpanel"></div>
+</main>
+
+<footer class="bar">
+  <div class="volume">
+    <input id="volume" type="range" min="0" max="100" step="1" aria-label="Volumen general">
+    <svg class="glyph" aria-hidden="true"><use href="#g-volume"/></svg>
+  </div>
+  <button id="stop" class="key stop" type="button"><svg class="glyph" aria-hidden="true"><use href="#g-stop"/></svg>Parar todo</button>
+  <button id="add" class="key" type="button"><svg class="glyph" aria-hidden="true"><use href="#g-plus"/></svg>Añadir</button>
+</footer>
+
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+<div hidden>
+<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+<symbol id="g-plus" viewBox="0 0 24 24"><path stroke-width="3" d="M12 5v14M5 12h14"/></symbol>
+<symbol id="g-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none"/></symbol>
+<symbol id="g-play" viewBox="0 0 24 24"><path fill="currentColor" d="M8 5.500v13l10.500-6.500z"/></symbol>
+<symbol id="g-volume" viewBox="0 0 24 24"><path fill="currentColor" d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/><path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"/></symbol>
+<symbol id="g-gear" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.800"/><circle cx="8" cy="17" r="2.800"/></symbol>
+<symbol id="g-pencil" viewBox="0 0 24 24"><path d="M5 19l1-4L16.500 4.500a2.100 2.100 0 0 1 3 3L9 18z"/></symbol>
+<symbol id="g-close" viewBox="0 0 24 24"><path d="M6.500 6.500l11 11M17.500 6.500l-11 11"/></symbol>
+<symbol id="g-check" viewBox="0 0 24 24"><path stroke-width="3" d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
+<symbol id="g-star" viewBox="0 0 24 24"><path d="M12 3.800l2.500 5.200 5.700.8-4.100 4 1 5.700-5.100-2.700-5.100 2.700 1-5.700-4.100-4 5.700-.8z"/></symbol>
+<symbol id="g-search" viewBox="0 0 24 24"><circle cx="10.500" cy="10.500" r="6"/><path d="M15 15l5 5"/></symbol>
+<symbol id="g-spark" viewBox="0 0 24 24"><path fill="currentColor" stroke-width="1.500" d="M10 4l1.800 5.200L17 11l-5.200 1.800L10 18l-1.800-5.200L3 11l5.200-1.800zM18.500 15l.8 2.200 2.200.8-2.200.8-.8 2.200-.8-2.200-2.200-.8 2.200-.8z"/></symbol>
+<symbol id="g-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></symbol>
+<symbol id="g-folder" viewBox="0 0 24 24"><path d="M3.500 18V6.500A1.500 1.500 0 0 1 5 5h4.500l2 2.500H19A1.500 1.500 0 0 1 20.500 9v9a1.500 1.500 0 0 1-1.500 1.500H5A1.500 1.500 0 0 1 3.500 18z"/></symbol>
+<symbol id="g-loop" viewBox="0 0 24 24"><path d="M5 11a6 6 0 0 1 6-5h7M15.500 3L18.500 6l-3 3M19 13a6 6 0 0 1-6 5H6M8.500 21l-3-3 3-3"/></symbol>
+<symbol id="g-share" viewBox="0 0 24 24"><path d="M12 14V3.500M8.500 6.500L12 3l3.500 3.500M8 10H6.500A1.500 1.500 0 0 0 5 11.500V19a1.500 1.500 0 0 0 1.500 1.500h11A1.500 1.500 0 0 0 19 19v-7.500a1.500 1.500 0 0 0-1.500-1.500H16"/></symbol>
+<symbol id="g-warning" viewBox="0 0 24 24"><path d="M12 4l9 15.500H3zM12 10v4.500M12 17v.1"/></symbol>
+</svg>
+<div id="icons"></div>
+</div>
+<noscript>La Botonera necesita JavaScript para sonar.</noscript>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "botonera",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Botonera de sonidos para iPhone y iPad",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "e2e": "node tests/e2e.mjs",
+    "servir": "node herramientas/servir.mjs",
+    "preparar": "node herramientas/preparar.mjs"
+  }
+}

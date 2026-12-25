@@ -1,0 +1,189 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createVenice, VeniceError, shortName, pickPlanner } from '../js/venice.js';
+
+const spec = (o) => ({ offline: false, privacy: 'anonymized', ...o });
+const MUSIC = { data: [
+  { id: 'mmaudio-v2-text-to-audio', model_spec: spec({ name: 'MMAudio V2', min_duration: 1, max_duration: 30, default_duration: 8, supports_loop: false, min_prompt_length: 10, prompt_character_limit: 2000, pricing: { per_second: { usd: 0.00092 } } }) },
+  { id: 'elevenlabs-music', model_spec: spec({ name: 'ElevenLabs Music', min_duration: 5, max_duration: 300 }) },
+  { id: 'elevenlabs-tts-v4', model_spec: spec({ name: 'ElevenLabs TTS v4', voices: ['Rachel'] }) },
+  { id: 'elevenlabs-voice-changer', model_spec: spec({ name: 'Voice Changer', voice_changer: true }) },
+  { id: 'viejo-sound-effects', model_spec: spec({ name: 'Viejo', offline: true }) },
+  { id: 'elevenlabs-sound-effects-v2', model_spec: spec({ name: 'ElevenLabs Sound Effects', min_duration: 1, max_duration: 22, default_duration: 5, supports_loop: true, min_prompt_length: 10, prompt_character_limit: 450, pricing: { per_second: { usd: 0.0023 } } }) },
+] };
+const TEXT = { data: [
+  { id: 'caro', model_spec: spec({ capabilities: { supportsResponseSchema: true, supportsReasoning: false }, pricing: { input: { usd: 5 }, output: { usd: 15 } } }) },
+  { id: 'barato-sin-json', model_spec: spec({ capabilities: { supportsResponseSchema: false }, pricing: { input: { usd: 0.01 }, output: { usd: 0.02 } } }) },
+  { id: 'bueno', model_spec: spec({ capabilities: { supportsResponseSchema: true, supportsReasoning: true, supportsReasoningEffort: true, reasoningEffortOptions: ['none', 'high'] }, pricing: { input: { usd: 0.2 }, output: { usd: 0.6 } } }) },
+  { id: 'siempre-razona', model_spec: spec({ capabilities: { supportsResponseSchema: true, supportsReasoning: true, reasoningEffortOptions: ['low', 'high'] }, pricing: { input: { usd: 0.1 }, output: { usd: 0.3 } } }) },
+] };
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const audio = (bytes = [1, 2, 3]) => new Response(Uint8Array.from(bytes), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+
+/** Venice de mentira. `routes` da la respuesta de cada ruta; una lista se consume en orden y repite la última. */
+function setup(routes = {}, key = 'clave-de-prueba') {
+  const calls = [], waits = [], used = {};
+  const all = { 'GET /models?type=music': json(MUSIC), 'GET /models?type=text': json(TEXT), ...routes };
+  const fetch = async (url, init = {}) => {
+    const name = `${init.method ?? 'GET'} ${String(url).replace('https://api.venice.ai/api/v1', '')}`;
+    calls.push({ name, headers: init.headers ?? {}, body: init.body ? JSON.parse(init.body) : undefined });
+    const list = [].concat(all[name] ?? json({ error: 'no existe' }, 404)); const n = used[name] = (used[name] ?? -1) + 1;
+    const answer = list[Math.min(n, list.length - 1)];
+    if (answer instanceof Error) throw answer;
+    return answer.clone();
+  };
+  const venice = createVenice({ getKey: () => key, fetch, wait: async (ms) => { waits.push(ms); } });
+  return { venice, calls, waits, of: (name) => calls.filter((c) => c.name === name) };
+}
+
+test('effectModels ofrece solo generadores de efectos disponibles, el de ElevenLabs primero', async () => {
+  const models = await setup().venice.effectModels();
+  assert.deepEqual(models.map((m) => m.id), ['elevenlabs-sound-effects-v2', 'mmaudio-v2-text-to-audio']);
+  assert.deepEqual([models[0].min, models[0].max, models[0].loop], [1, 22, true]);
+});
+
+test('price pregunta el precio exacto y no repite la misma pregunta', async () => {
+  const { venice, of } = setup({ 'POST /audio/quote': json({ quote: 0.0115 }) });
+  const [model] = await venice.effectModels();
+  assert.equal(await venice.price(model, 5), 0.0115); assert.equal(await venice.price(model, 5), 0.0115);
+  assert.equal(of('POST /audio/quote').length, 1);
+  assert.deepEqual(of('POST /audio/quote')[0].body, { model: model.id, duration_seconds: 5 });
+});
+
+test('queue manda solo lo que el modelo admite', async () => {
+  const { venice, of } = setup({ 'POST /audio/queue': json({ model: 'x', queue_id: 'q1', status: 'QUEUED' }) });
+  const [eleven, mm] = await venice.effectModels();
+  await venice.queue({ model: eleven, prompt: 'Heavy rain on a window', seconds: 40, loop: true });
+  await venice.queue({ model: mm, prompt: 'Heavy rain on a window', seconds: 3.4, loop: true });
+  const [a, b] = of('POST /audio/queue').map((c) => c.body);
+  assert.deepEqual(a, { model: 'elevenlabs-sound-effects-v2', prompt: 'Heavy rain on a window', duration_seconds: 22, loop: true });
+  assert.deepEqual(b, { model: 'mmaudio-v2-text-to-audio', prompt: 'Heavy rain on a window', duration_seconds: 3 });
+});
+
+test('queue alarga una descripción demasiado corta y recorta la que se pasa', async () => {
+  const { venice, of } = setup({ 'POST /audio/queue': json({ model: 'x', queue_id: 'q1' }) });
+  const [eleven] = await venice.effectModels();
+  await venice.queue({ model: eleven, prompt: 'boing', seconds: 1 });
+  await venice.queue({ model: eleven, prompt: 'a'.repeat(900), seconds: 1 });
+  const [short, long] = of('POST /audio/queue').map((c) => c.body.prompt);
+  assert.match(short, /^boing/); assert.ok(short.length >= 10); assert.equal(long.length, 450);
+});
+
+test('queue no se repite sola si falla: podría cobrarse dos veces', async () => {
+  const { venice, of } = setup({ 'POST /audio/queue': new TypeError('Load failed') });
+  const [model] = await venice.effectModels();
+  await assert.rejects(venice.queue({ model, prompt: 'Heavy rain falling', seconds: 5 }), { kind: 'network' });
+  assert.equal(of('POST /audio/queue').length, 1);
+});
+
+const JOB = { model: 'elevenlabs-sound-effects-v2', queue_id: 'q1' };
+const working = json({ status: 'PROCESSING', average_execution_time: 8000, execution_duration: 1000 });
+
+test('collect espera hasta que el sonido está listo y lo devuelve', async () => {
+  const { venice, waits, of } = setup({ 'POST /audio/retrieve': [working, working, audio([7, 8])] });
+  const progress = [];
+  const { bytes, mime } = await venice.collect(JOB, { onProgress: (p) => progress.push(p) });
+  assert.deepEqual([...new Uint8Array(bytes)], [7, 8]); assert.equal(mime, 'audio/mpeg');
+  assert.equal(waits.length, 2); assert.ok(waits.every((ms) => ms >= 2000), 'no machaca el servidor');
+  assert.ok(progress.length && progress.every((p) => p >= 0 && p < 1));
+  assert.deepEqual(of('POST /audio/retrieve')[0].body, JOB);
+});
+
+test('collect aguanta cortes de red y avisos de «demasiadas peticiones» sin perder el sonido pagado', async () => {
+  const { venice, of } = setup({ 'POST /audio/retrieve': [new TypeError('Load failed'), json({}, 429), new TypeError('Load failed'), json({}, 502), audio()] });
+  assert.equal((await venice.collect(JOB)).bytes.byteLength, 3);
+  assert.equal(of('POST /audio/queue').length, 0);
+});
+
+test('collect no borra el sonido del servidor hasta que se avisa de que está guardado', async () => {
+  const { venice, of } = setup({ 'POST /audio/retrieve': audio(), 'POST /audio/complete': json({ success: true }) });
+  await venice.collect(JOB);
+  assert.equal(of('POST /audio/complete').length, 0); assert.ok(!('delete_media_on_completion' in of('POST /audio/retrieve')[0].body));
+  await venice.finish(JOB);
+  assert.deepEqual(of('POST /audio/complete')[0].body, JOB);
+});
+
+test('finish no molesta si falla la limpieza', async () => {
+  await setup({ 'POST /audio/complete': new TypeError('Load failed') }).venice.finish(JOB);
+});
+
+test('los errores se explican en español y con su tipo', async () => {
+  const kind = async (status, body = {}) => { try { await setup({ 'POST /audio/retrieve': json(body, status) }).venice.collect(JOB); } catch (e) { assert.ok(e instanceof VeniceError, String(e)); assert.ok(e.message.length > 10); return e.kind; } };
+  assert.equal(await kind(401), 'key'); assert.equal(await kind(402), 'balance'); assert.equal(await kind(404), 'expired');
+  assert.equal(await kind(422), 'content'); assert.equal(await kind(500), 'server'); assert.equal(await kind(403), 'forbidden');
+});
+
+test('sin clave no se llega a llamar a Venice', async () => {
+  const { venice, calls } = setup({}, '');
+  await assert.rejects(venice.queue({ model: { id: 'x', min: 1, max: 5 }, prompt: 'Heavy rain falling', seconds: 2 }), { kind: 'key' });
+  assert.equal(calls.length, 0);
+});
+
+test('la clave viaja solo en la cabecera de autorización', async () => {
+  const { venice, calls } = setup({ 'POST /audio/queue': json({ model: 'x', queue_id: 'q1' }) });
+  const [model] = await venice.effectModels();
+  await venice.queue({ model, prompt: 'Heavy rain falling', seconds: 2 });
+  assert.equal(calls.at(-1).headers.Authorization, 'Bearer clave-de-prueba');
+  assert.ok(calls.every((c) => !c.name.includes('clave-de-prueba') && !JSON.stringify(c.body ?? {}).includes('clave-de-prueba')));
+});
+
+const chat = (content) => json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+const GOOD = { prompt: 'Old wooden door creaking open slowly', name: 'Puerta vieja', icon: 'door', seconds: 4, loop: false };
+
+test('plan convierte una frase en español en todo lo necesario para el botón', async () => {
+  const { venice, of } = setup({ 'POST /chat/completions': chat(JSON.stringify(GOOD)) });
+  assert.deepEqual(await venice.plan('una puerta vieja que chirría'), GOOD);
+  const { body } = of('POST /chat/completions')[0];
+  assert.equal(body.model, 'bueno', 'el más barato que devuelve JSON y puede ir sin razonar');
+  assert.equal(body.reasoning_effort, 'none'); assert.equal(body.venice_parameters.include_venice_system_prompt, false);
+  assert.match(JSON.stringify(body.messages), /una puerta vieja que chirría/);
+});
+
+test('para preparar la descripción elige el modelo que mejor lo hace, sin versiones sin filtro ni caras', () => {
+  const text = (id, usd, created = 1, more = {}) => ({ id, created, model_spec: spec({ name: id, privacy: 'private', capabilities: { supportsResponseSchema: true, supportsReasoning: false }, pricing: { input: { usd }, output: { usd: usd * 3 } }, ...more }) });
+  const cheap = text('glm-4.7-flash-heretic', 0.01), free = text('deepseek-v4-1-flash-uncensored', 0.02, 9), mistral = text('mistral-small', 0.05), luna = text('luna', 0.02, 1, { privacy: 'anonymized' });
+  const gemma = text('google-gemma-4-31b-it', 0.1), old = text('deepseek-v4-flash', 0.1, 2), fresh = text('deepseek-v5-flash', 0.2, 3), dear = text('deepseek-v6-flash', 20, 4);
+  const best = (...list) => pickPlanner(list)?.id;
+  assert.equal(best(cheap, free, mistral, gemma, old, fresh, dear), 'deepseek-v5-flash', 'el más nuevo de la familia que mejor lo hace, si es barato');
+  assert.equal(best(cheap, free, mistral, gemma), 'google-gemma-4-31b-it');
+  assert.equal(best(cheap, luna, mistral), 'mistral-small', 'si no están, el privado más barato');
+  assert.equal(best(cheap, luna), 'luna'); assert.equal(best(cheap, free), undefined);
+});
+
+test('plan tolera texto alrededor del JSON y corrige valores raros', async () => {
+  const messy = '```json\n' + JSON.stringify({ ...GOOD, name: 'Un nombre larguísimo que no cabe en ningún botón', icon: 'inventado', seconds: 900, loop: 'sí' }) + '\n``` ¡listo!';
+  const plan = await setup({ 'POST /chat/completions': chat(messy) }).venice.plan('una puerta vieja que chirría');
+  assert.ok(plan.name.length <= 24); assert.equal(plan.icon, 'door'); assert.equal(plan.seconds, 22); assert.equal(plan.loop, false);
+});
+
+test('si la IA de texto falla, el sonido se puede crear igual', async () => {
+  for (const answer of [chat('no sé'), json({}, 500), new TypeError('Load failed')]) {
+    const plan = await setup({ 'POST /chat/completions': answer }).venice.plan('una puerta vieja que chirría');
+    assert.match(plan.prompt, /door old creak/); assert.match(plan.prompt, /una puerta vieja que chirría/);
+    assert.equal(plan.name, 'Puerta vieja que chirría'); assert.equal(plan.icon, 'door'); assert.equal(plan.seconds, 5); assert.equal(plan.loop, false);
+  }
+});
+
+test('el nombre del botón es corto y no se queda a medias', () => {
+  const cases = {
+    'el sonido de un trombón triste': 'Trombón triste',
+    'una puerta vieja que chirriaba en un castillo': 'Puerta vieja',
+    'Aplausos': 'Aplausos', '  «lluvia» sobre un tejado de chapa  ': 'Lluvia sobre un tejado',
+    'supercalifragilisticoespialidoso': 'Supercalifragilisticoesp',
+  };
+  for (const [text, name] of Object.entries(cases)) assert.equal(shortName(text), name);
+});
+
+test('plan sí avisa si el problema es la clave o el saldo', async () => {
+  await assert.rejects(setup({ 'POST /chat/completions': json({}, 401) }).venice.plan('puerta'), { kind: 'key' });
+  await assert.rejects(setup({ 'POST /chat/completions': json({}, 402) }).venice.plan('puerta'), { kind: 'balance' });
+});
+
+test('balance comprueba la clave y suma lo que queda', async () => {
+  const { venice } = setup({ 'GET /api_keys/rate_limits': json({ data: { accessPermitted: true, balances: { USD: 5.5, DIEM: 2, BUNDLED_CREDITS: 1 } } }) });
+  assert.deepEqual(await venice.balance(), { usd: 6.5, diem: 2, allowed: true });
+  const spent = setup({ 'GET /api_keys/rate_limits': json({ data: { accessPermitted: false, balances: { USD: 0 } } }) });
+  assert.deepEqual(await spent.venice.balance(), { usd: 0, diem: 0, allowed: false });
+  await assert.rejects(setup({ 'GET /api_keys/rate_limits': json({}, 401) }).venice.balance(), { kind: 'key' });
+});

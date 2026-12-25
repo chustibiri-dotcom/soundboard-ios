@@ -1,0 +1,13 @@
+# Claves y datos privados
+.env
+.env.*
+*.pem
+*.key
+
+# Copias de la botonera: llevan tus sonidos, y los hechos con IA no se pueden repartir
+*.botonera
+
+# Paquetes y archivos del sistema
+node_modules/
+*.zip
+.DS_Store
