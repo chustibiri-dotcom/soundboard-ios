@@ -10,14 +10,19 @@ function fitToKeyboard(dialog) {
   return () => { view.removeEventListener('resize', fit); view.removeEventListener('scroll', fit); };
 }
 
-export function openSheet({ title, tall = false, done, onclose }) {
-  const body = h('div', { class: 'body' });
+/** `extra`: un botón más en la cabecera, junto al de cerrar. */
+export function openSheet({ title, tall = false, done, extra, onclose }) {
+  const body = h('div', { class: 'body' }), foot = h('div', { class: 'foot' });
   const heading = h('h2', null, title);
   const closer = h('button', { type: 'button', class: `close ${done ? 'done' : ''}`, 'aria-label': done ? undefined : 'Cerrar', onclick: () => dialog.close() }, done ?? glyph('close'));
-  const header = h('header', null, heading, closer);
-  const card = h('div', { class: 'card' }, header, body);
+  const header = h('header', null, heading, extra, closer);
+  const card = h('div', { class: 'card' }, header, body, foot);
   const dialog = h('dialog', { class: `sheet ${tall ? 'tall' : ''}`, 'aria-label': title }, card);
 
+  // Si la hoja se abre con el dedo aún apoyado, el clic que llega al levantarlo no es para ella.
+  let touched = false;
+  dialog.addEventListener('pointerdown', () => { touched = true; }, true);
+  dialog.addEventListener('click', (e) => { if (!touched && e.detail) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
   dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
   dialog.addEventListener('close', () => { release(); moveToasts(); dialog.remove(); onclose?.(); });
 
@@ -33,7 +38,7 @@ export function openSheet({ title, tall = false, done, onclose }) {
   dialog.showModal();
   closer.blur();
   moveToasts(dialog);
-  return { dialog, body, close: () => dialog.close(), title: (text) => { heading.textContent = text; } };
+  return { dialog, body, foot, close: () => dialog.close(), title: (text) => { heading.textContent = text; } };
 }
 
 /** Los avisos tienen que verse por encima de la hoja abierta. */

@@ -29,7 +29,7 @@ export function openSettings(app, focus) {
     const venice = veniceForm(app), freesound = freesoundForm(app);
     venice.verify();
     sections.push(
-      group('Crear con IA', h('p', { class: 'hint' }, 'Con tu clave de Venice puedes describir un sonido y crearlo al momento.'), venice.el, venice.help),
+      group('Crear con IA', h('p', { class: 'hint' }, 'Con tu clave de Venice puedes describir un sonido o escribir una frase, y se crea al momento.'), venice.el, venice.help),
       group('Buscar en Freesound', h('p', { class: 'hint' }, 'El mayor banco de efectos. Es gratis para uso personal y necesita una clave tuya.'), freesound.el, freesound.help),
     );
     if (focus) requestAnimationFrame(() => document.getElementById(`${focus}-key`)?.scrollIntoView({ block: 'center' }));
@@ -95,6 +95,6 @@ function credits({ board, catalog }) {
   };
   return h('details', { ontoggle: (e) => { if (e.target.open && !list.children.length) fill(); } }, h('summary', null, 'Créditos y licencias'),
     h('p', { class: 'hint' }, 'Los sonidos de serie son de uso libre (CC0) salvo los de Oculus, que piden citar: «', link(OCULUS, 'Oculus Audio Pack 01'), '», de Oculus VR, LLC, con licencia ', link(CC_BY, 'CC BY 4.0'), '; recortados, mezclados e igualados de volumen.'),
-    h('p', { class: 'hint' }, 'Los que creas con Venice son para tu uso: el modelo de ElevenLabs no permite repartirlos sueltos ni en colecciones.'),
+    h('p', { class: 'hint' }, 'Los que creas con Venice son para tu uso: los modelos de ElevenLabs no permiten repartirlos sueltos ni en colecciones.'),
     h('p', { class: 'hint' }, 'Dibujos: Fluent Emoji High Contrast © Microsoft (MIT). Ordenar arrastrando: SortableJS (MIT). Letra: Sofia Sans (OFL).'), list);
 }

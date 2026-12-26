@@ -1,6 +1,6 @@
 // Hace que la botonera funcione sin conexión.
 // VERSION y SHELL los escribe «npm run preparar»; no se tocan a mano.
-const VERSION = '28689cdf3807';
+const VERSION = '2997fff8be66';
 const SHELL = [
  "./",
  "manifest.webmanifest",
@@ -15,6 +15,7 @@ const SHELL = [
  "iconos/app-192.png",
  "iconos/app-512.png",
  "iconos/sprite.svg",
+ "js/ai.js",
  "js/app.js",
  "js/backup.js",
  "js/banks.js",
@@ -25,6 +26,7 @@ const SHELL = [
  "js/importer.js",
  "js/layout.js",
  "js/maker.js",
+ "js/models.js",
  "js/offline.js",
  "js/pad.js",
  "js/pcm.js",
@@ -41,14 +43,18 @@ const SHELL = [
  "js/ui/dom.js",
  "js/ui/edit.js",
  "js/ui/file.js",
+ "js/ui/frase.js",
  "js/ui/grid.js",
  "js/ui/keys.js",
+ "js/ui/modelos.js",
  "js/ui/record.js",
  "js/ui/search.js",
  "js/ui/settings.js",
  "js/ui/sheet.js",
  "js/ui/toast.js",
+ "js/ui/versiones.js",
  "js/venice.js",
+ "js/voices.js",
  "vendor/sortable.js"
 ];
 

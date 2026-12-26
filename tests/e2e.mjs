@@ -8,10 +8,14 @@ import { encodeWav } from '../js/pcm.js';
 
 const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM ?? import.meta.url)('playwright');
 const only = process.argv.slice(2).filter((a) => !a.startsWith('--')).join(' ').toLowerCase();
+const [part, parts] = (process.argv.find((a) => a.startsWith('--parte='))?.slice(8) ?? '1/1').split('/').map(Number); // para repartirlas entre varios procesos
 const server = await serve(0), URL_APP = `http://localhost:${server.address().port}/`;
 const browser = await chromium.launch({ args: ['--autoplay-policy=user-gesture-required', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
 const IPHONE = { viewport: { width: 390, height: 763 }, hasTouch: true, isMobile: true }, IPAD = { viewport: { width: 820, height: 1160 }, hasTouch: true, isMobile: true };
 const wolf = await readFile(new URL('../sonidos/perro.mp3', import.meta.url));
+const read = async (file) => JSON.parse(await readFile(new URL(file, import.meta.url))), MODELS = await read('./modelos-venice.json'), VOICES = await read('./voces-venice.json'); // lo que contesta Venice de verdad
+const TEXT = { data: [{ id: 'texto', model_spec: { capabilities: { supportsResponseSchema: true }, pricing: { input: { usd: 0.1 }, output: { usd: 0.1 } } } }] };
+const OVNI = { prompt: 'An alien spaceship landing on grass, low hum', name: 'Ovni', icon: 'flying-saucer', seconds: 4, loop: false }, ACTOR = { say: 'Next, please!', how: 'Tired old pirate.', tag: 'pirate', accent: false };
 const tone = (seconds, hz = 660) => Buffer.from(encodeWav([Float32Array.from({ length: seconds * 48000 }, (_, i) => 0.3 * Math.sin((2 * Math.PI * hz * i) / 48000))], 48000));
 
 const tests = [];
@@ -44,7 +48,7 @@ async function finger(page, selector, { hold = 60, move = 0 } = {}) {
 }
 
 async function services(page, { venice = {}, log = [] } = {}) {
-  let asked = 0;
+  let asked = 0, spoken = 0; log.asked = [];
   const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) });
   const audio = (route) => route.fulfill({ contentType: 'audio/mpeg', headers: { 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' }, body: wolf });
   await page.route('https://cdn.freesound.org/**', (r) => (r.request().url().includes('sin-permiso') ? r.abort('failed') : audio(r)));
@@ -60,14 +64,15 @@ async function services(page, { venice = {}, log = [] } = {}) {
   await page.route('https://api.venice.ai/**', async (r) => {
     const path = new globalThis.URL(r.request().url()).pathname.replace('/api/v1', ''), body = r.request().postDataJSON?.() ?? null;
     if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' } });
-    log.push(`${path}${body?.queue_id ? ` ${body.queue_id}` : ''}`);
+    log.push(`${path}${body?.queue_id ? ` ${body.queue_id}` : ''}`); log.asked.push({ path, body });
     const key = r.request().headers().authorization;
     if (venice[path]) return venice[path](r, json, audio, body);
-    if (path === '/models') return json(r, { data: r.request().url().includes('music') ? [{ id: 'elevenlabs-sound-effects-v9', model_spec: { name: 'Efectos', supports_loop: true, min_duration: 0.5, max_duration: 22 } }] : [{ id: 'texto', model_spec: { capabilities: { supportsResponseSchema: true }, pricing: { input: { usd: 0.1 }, output: { usd: 0.1 } } } }] });
+    if (path === '/models') { const url = r.request().url(); return json(r, /music/.test(url) ? MODELS : /tts/.test(url) ? VOICES : TEXT); }
     if (path === '/audio/quote') return json(r, { quote: 0.0115 });
     if (key !== 'Bearer buena') return json(r, { error: 'Authentication failed' }, 401);
     if (path === '/api_keys/rate_limits') return json(r, { data: { balances: { USD: 12.5, DIEM: 0 } } });
-    if (path === '/chat/completions') return json(r, { choices: [{ message: { content: JSON.stringify({ prompt: 'An alien spaceship landing on grass, low hum', name: 'Ovni', icon: 'flying-saucer', seconds: 4, loop: false }) } }] });
+    if (path === '/chat/completions') return json(r, { choices: [{ message: { content: JSON.stringify(/voice actor/.test(body.messages[0].content) ? ACTOR : OVNI) } }] });
+    if (path === '/audio/speech') { await until(() => !venice.wait?.(), 20000); return r.fulfill({ contentType: 'audio/wav', headers: { 'Access-Control-Allow-Origin': '*' }, body: tone(1.5, 300 + 120 * spoken++) }); }
     if (path === '/audio/queue') return json(r, { queue_id: `cola-${++asked}`, status: 'QUEUED' });
     if (path === '/audio/retrieve') return (venice.wait?.() ? json(r, { status: 'PROCESSING', average_execution_time: 5000, execution_duration: 1000 }) : audio(r));
     if (path === '/audio/complete') return json(r, { success: true });
@@ -165,19 +170,93 @@ test('sin clave de Freesound solo se gasta una búsqueda gratuita si se pide', I
   assert.ok(!log.includes('openverse')); await page.tap('[data-bank=openverse] .chip >> nth=0'); await page.waitForTimeout(300); assert.ok(log.includes('openverse'));
 });
 
+/** Abre «Con IA», en un sonido o en una frase, y espera a la lista de modelos. */
+async function openAi(page, kind = 'sonido') { await page.tap('#add'); await page.tap('[data-value=crear]'); await page.tap(`dialog [data-value=${kind}]`); await page.waitForFunction(() => document.querySelectorAll('dialog .models .field button').length > 2); }
+const chip = (page, group, name) => page.locator(`dialog [aria-label="${group}"] button`, { hasText: name }).first().tap();
+/** Las versiones que hay, con un asterisco en la marcada. */
+const versions = (page) => page.$$eval('dialog [aria-label=Versiones] button', (els) => els.map((e) => e.textContent + (e.getAttribute('aria-pressed') === 'true' ? '*' : '')));
+const create = async (page, n) => { await page.tap('dialog .go'); await page.waitForFunction((count) => document.querySelectorAll('dialog [aria-label=Versiones] button').length === count + 1, n); };
+const spoken = (log) => log.asked.filter((a) => a.path === '/audio/speech').map((a) => a.body), queued = (log) => log.asked.filter((a) => a.path === '/audio/queue').map((a) => a.body);
+
 test('crear con Venice: poner la clave, describir, y el botón suena', IPHONE, async (page, { log }) => {
   await page.tap('[data-tab=mios]'); await page.tap('.empty .key >> nth=1');
   await page.fill('#venice-key', 'mala'); await page.tap('dialog form .key'); await page.waitForSelector('dialog .error'); assert.match(await page.textContent('dialog .error'), /no acepta la clave/);
   await page.fill('#venice-key', 'buena'); await page.tap('dialog form .key'); await page.waitForSelector('#prompt');
-  await page.waitForFunction(() => /Cuesta unos 0,012/.test(document.querySelector('dialog').textContent));
-  await page.fill('#prompt', 'un ovni aterrizando'); await page.tap('dialog .go'); await page.waitForSelector('[data-sample]'); await loud(page);
-  assert.equal(log.filter((l) => l === '/audio/queue').length, 1); assert.ok(log.includes('/audio/complete cola-1'));
-  await page.tap('.close'); assert.deepEqual(await names(page), ['Ovni']);
+  await page.waitForFunction(() => /Crear · unos 2 céntimos/.test(document.querySelector('dialog .foot').textContent)); assert.equal(await page.isDisabled('dialog .go'), true, 'falta decir qué');
+  await page.fill('#prompt', 'un ovni aterrizando'); await create(page, 1); await loud(page); assert.match(await page.textContent('dialog .foot'), /Está en Mis sonidos: «Ovni»/);
+  assert.equal(log.filter((l) => l === '/audio/queue').length, 1); await until(() => log.includes('/audio/complete cola-1')); assert.deepEqual(queued(log)[0], { model: 'elevenlabs-sound-effects-v2', prompt: OVNI.prompt, duration_seconds: 4 });
+  await page.getByText('Listo', { exact: true }).tap(); assert.deepEqual(await names(page), ['Ovni']);
   assert.equal(await page.evaluate(() => JSON.stringify([...document.scripts].map((s) => s.src)).includes('buena')), false);
 }, {});
 
+test('otra versión: se comparan y en Mis sonidos se queda solo la marcada', IPHONE, async (page, { log }) => {
+  await openAi(page); await page.fill('#prompt', 'un ovni aterrizando'); await create(page, 1); assert.deepEqual(await versions(page), ['Ninguna', 'Versión 1*']); assert.match(await page.textContent('dialog .foot'), /Otra versión/);
+  await create(page, 2); assert.deepEqual(await versions(page), ['Ninguna', 'Versión 1', 'Versión 2*']); assert.equal(log.filter((l) => l === '/chat/completions').length, 1, 'la descripción ya estaba preparada');
+  const mine = () => page.$$eval('.grid .pad', (els) => els.map((e) => e.dataset.id)); await until(async () => (await mine()).length === 1); const second = (await mine())[0];
+  await chip(page, 'Versiones', 'Versión 1'); await until(async () => { const [only, ...rest] = await mine(); return !rest.length && only && only !== second; }); await loud(page); assert.deepEqual(await versions(page), ['Ninguna', 'Versión 1*', 'Versión 2']);
+  await chip(page, 'Versiones', 'Ninguna'); await until(async () => !(await mine()).length); await chip(page, 'Versiones', 'Versión 2'); await until(async () => (await mine())[0] === second);
+  await page.tap('.close'); await page.reload(); await ready(page); await page.tap('[data-tab=mios]'); assert.deepEqual(await mine(), [second]); await page.tap('.grid .pad'); await loud(page);
+}, { keys: { venice: 'buena' } });
+
+test('escribir otra cosa no pisa lo que ya se había creado', IPHONE, async (page) => {
+  await openAi(page); assert.equal(await page.locator('[aria-label="Borrar lo escrito"]').isVisible(), false); await page.fill('#prompt', 'un ovni aterrizando'); await create(page, 1); assert.match(await page.textContent('dialog .foot'), /Otra versión/);
+  await page.tap('[aria-label="Borrar lo escrito"]'); assert.equal(await page.inputValue('#prompt'), ''); assert.equal(await page.isDisabled('dialog .go'), true); await page.fill('#prompt', 'un ovni despegando'); assert.match(await page.textContent('dialog .go'), /Crear ·/);
+  await page.tap('dialog .go'); await page.waitForSelector('dialog .foot .meter'); await page.waitForFunction(() => /Otra versión/.test(document.querySelector('dialog .go').textContent)); assert.deepEqual(await versions(page), ['Ninguna', 'Versión 1*']); await page.tap('.close'); assert.deepEqual(await names(page), ['Ovni', 'Ovni']);
+}, { keys: { venice: 'buena' } });
+
+test('la misma frase en otro idioma es otro botón: la de antes se queda', IPHONE, async (page) => {
+  await openAi(page, 'frase'); await page.fill('#prompt', 'Que pase el siguiente'); await create(page, 1); assert.match(await page.textContent('dialog .go'), /Otra versión/);
+  await chip(page, 'Idioma', 'Inglés'); assert.match(await page.textContent('dialog .go'), /Crear ·/); await page.tap('dialog .go'); await page.waitForFunction(() => /«Next, please!»/.test(document.querySelector('dialog .foot').textContent)); assert.deepEqual(await versions(page), ['Ninguna', 'Versión 1*']);
+  await page.locator('dialog .foot .chip', { hasText: 'Cambiar' }).tap(); await page.fill('#pad-name', 'Siguiente'); await page.keyboard.press('Enter'); await page.tap('.close.done'); await page.waitForFunction(() => /Está en Mis sonidos: «Siguiente»/.test(document.querySelector('dialog .foot').textContent));
+  await page.tap('.close'); assert.deepEqual(await names(page), ['Que pase el siguiente', 'Siguiente']);
+}, { keys: { venice: 'buena' } });
+
+test('si se cierra la hoja nada más pedirlo, no se cambia de pestaña a quien ya está en otra cosa', IPHONE, async (page, { log, state }) => {
+  let go; await page.route('**/chat/completions', async (r) => { await new Promise((k) => { go = k; }); await r.fallback(); });
+  await page.tap('[data-tab=animales]'); await openAi(page); await page.fill('#prompt', 'un ovni aterrizando'); await page.tap('dialog .go'); await until(() => go); await page.tap('.close'); const before = await names(page); go(); await until(() => log.includes('/audio/queue')); await page.waitForTimeout(300); assert.deepEqual(await names(page), before);
+  state.wait = false; await page.waitForFunction(() => /«Ovni» ya está en Mis sonidos/.test(document.querySelector('#toasts').textContent), null, { timeout: 12000 }); assert.deepEqual(await names(page), before, 'ni al llegar');
+}, { keys: { venice: 'buena' }, waiting: true });
+
+test('lo que se acaba de crear se puede cambiar o eliminar sin salir', IPHONE, async (page) => {
+  await openAi(page); await page.fill('#prompt', 'un ovni aterrizando'); await create(page, 1); await page.locator('dialog .foot .chip', { hasText: 'Cambiar' }).tap(); await page.waitForSelector('#pad-name'); assert.equal(await page.getByText('Otra versión con IA').count(), 0, 'ya se está en ello');
+  await page.fill('#pad-name', 'Platillo'); await page.keyboard.press('Enter'); await page.tap('.close.done'); await page.waitForFunction(() => /Está en Mis sonidos: «Platillo»/.test(document.querySelector('dialog .foot').textContent));
+  await page.locator('dialog .foot .chip', { hasText: 'Cambiar' }).tap(); await page.tap('.danger'); await page.waitForFunction(() => /^Crear/.test(document.querySelector('dialog .go').textContent)); await page.tap('dialog .close'); assert.deepEqual(await names(page), []);
+}, { keys: { venice: 'buena' } });
+
+test('una frase en inglés y a su manera: se traduce, suena al llegar y se puede pedir otra', IPHONE, async (page, { log }) => {
+  await openAi(page, 'frase'); await chip(page, 'Idioma', 'Inglés'); await page.fill('#prompt', 'Que pase el siguiente'); await chip(page, 'Cómo lo dice', 'Susurrando'); await page.fill('#how', 'como un pirata cansado');
+  await create(page, 1); await loud(page); assert.deepEqual(spoken(log)[0], { model: 'tts-gemini-3-8-flash', prompt: 'Tired old pirate.', input: 'Next, please!', voice: 'Kore', language: 'English (US)' }); assert.match(await page.textContent('dialog .foot'), /Está en Mis sonidos: «Next, please!»/);
+  await chip(page, 'Voz de hombre', 'Puck'); await create(page, 2); assert.equal(spoken(log)[1].voice, 'Puck'); await page.getByText('Listo', { exact: true }).tap(); await until(async () => (await names(page)).length === 1); assert.deepEqual(await names(page), ['Next please']);
+  await openAi(page, 'frase'); assert.equal(await page.inputValue('#prompt'), ''); assert.equal(await page.getAttribute('dialog [aria-label=Idioma] [data-value=en]', 'aria-pressed'), 'true', 'el idioma se recuerda'); assert.equal(await page.locator('dialog [aria-label="Voz de hombre"] [aria-pressed=true]').textContent(), 'Puck · animada', 'y la voz');
+}, { keys: { venice: 'buena' } });
+
+test('una frase en español, con la manera de la lista y su acento, y sin preguntar nada a nadie', IPHONE, async (page, { log }) => {
+  await openAi(page, 'frase'); await page.fill('#prompt', '¡Que pase el siguiente!'); await chip(page, 'Cómo lo dice', 'Gritando'); await chip(page, 'Acento', 'Argentino'); await create(page, 1);
+  const [order] = spoken(log); assert.equal(order.input, '¡Que pase el siguiente!'); assert.match(order.prompt, /^Argentine speaker.*: shouting/); assert.ok(!log.includes('/chat/completions'));
+  await chip(page, 'Cómo lo dice', 'Rapeando'); assert.match(await page.textContent('dialog'), /Rapear le sale a ratos/);
+}, { keys: { venice: 'buena' } });
+
+test('si se cierra la hoja antes de que llegue la frase, aparece sola en Mis sonidos', IPHONE, async (page, { state }) => {
+  await openAi(page, 'frase'); await page.fill('#prompt', 'Hola a todos'); await page.tap('dialog .go'); await page.waitForSelector('dialog .foot .loading'); await page.tap('.close'); assert.deepEqual(await names(page), []);
+  state.wait = false; await page.waitForFunction(() => /«Hola a todos» ya está en Mis sonidos/.test(document.querySelector('#toasts').textContent)); assert.deepEqual(await names(page), ['Hola a todos']); await page.tap('.toast button'); await loud(page);
+}, { keys: { venice: 'buena' }, waiting: true });
+
+test('elegir el modelo: se ve para qué viene bien y cuánto cuesta, y se recuerda', IPHONE, async (page, { log }) => {
+  await openAi(page); assert.match(await page.textContent('dialog .models summary'), /Modelo · ElevenLabs Sound Effects/); await page.tap('dialog .models summary'); await page.waitForFunction(() => /Recomendado/.test(document.querySelector('dialog .models').textContent) && /céntimo/.test(document.querySelector('dialog .models .cost').textContent));
+  await page.locator('dialog .models button', { hasText: 'MMAudio' }).tap(); assert.match(await page.textContent('dialog .models summary'), /Modelo · MMAudio/); await page.fill('#prompt', 'un ovni'); await create(page, 1); assert.equal(queued(log)[0].model, 'mmaudio-v2-text-to-audio'); await page.tap('.close');
+  await page.reload(); await ready(page); await openAi(page); assert.match(await page.textContent('dialog .models summary'), /MMAudio/); await page.tap('dialog [data-value=frase]'); await page.waitForFunction(() => /Gemini/.test(document.querySelector('dialog .models summary').textContent));
+}, { keys: { venice: 'buena' } });
+
+test('desde la hoja de un botón hecho con IA se pide otra versión, y el de antes se queda', IPHONE, async (page, { log }) => {
+  await openAi(page, 'frase'); await page.fill('#prompt', 'Hola a todos'); await chip(page, 'Cómo lo dice', 'Gritando'); await create(page, 1); await page.tap('.close');
+  await openAi(page, 'frase'); await page.fill('#prompt', 'a medio escribir'); await page.tap('.close');
+  await page.tap('#edit'); await page.tap('.grid .pad'); await page.getByText('Otra versión con IA').tap(); await page.waitForFunction(() => document.querySelector('#prompt')?.value === 'Hola a todos'); assert.equal(await page.locator('dialog').count(), 1);
+  assert.equal(await page.locator('dialog [aria-label="Cómo lo dice"] [aria-pressed=true]').textContent(), 'Gritando'); await create(page, 1); assert.deepEqual(spoken(log)[1], spoken(log)[0]); await page.tap('.close'); await until(async () => (await names(page)).length === 2);
+  await openAi(page, 'frase'); assert.equal(await page.inputValue('#prompt'), 'a medio escribir', 'lo que se estaba escribiendo sigue ahí');
+}, { keys: { venice: 'buena' } });
+
 test('si se cierra la app mientras Venice trabaja, al volver se recoge sin pagar otra vez', IPHONE, async (page, { log, state }) => {
-  await page.tap('#add'); await page.tap('[data-value=crear]'); await page.fill('#prompt', 'un ovni'); await page.tap('dialog .go'); await page.waitForSelector('.making-now .meter');
+  await openAi(page); await page.fill('#prompt', 'un ovni'); await page.tap('dialog .go'); await page.waitForSelector('dialog .foot .meter');
   await page.tap('.close'); await page.waitForSelector('.grid .pad.making'); await page.reload(); await ready(page);
   await page.tap('[data-tab=mios]'); assert.equal(await page.locator('.pad.making').count(), 1); await page.tap('.pad.making'); assert.match(await toastText(page), /todavía se está creando/);
   state.wait = false; await page.waitForSelector('.grid .pad:not(.making)', { timeout: 9000 }); await page.tap('.grid .pad'); await loud(page);
@@ -185,8 +264,8 @@ test('si se cierra la app mientras Venice trabaja, al volver se recoge sin pagar
 }, { keys: { venice: 'buena' }, waiting: true });
 
 test('sin saldo en Venice se explica y no se pierde lo escrito', IPHONE, async (page) => {
-  await page.tap('#add'); await page.tap('[data-value=crear]'); await page.fill('#prompt', 'trueno lejano'); await page.tap('dialog .go');
-  await page.waitForSelector('dialog .error:not([hidden])'); assert.match(await page.textContent('dialog .error:not([hidden])'), /saldo/); assert.equal(await page.inputValue('#prompt'), 'trueno lejano');
+  await openAi(page); await page.fill('#prompt', 'trueno lejano'); await page.tap('dialog .go');
+  await page.waitForSelector('dialog .error'); assert.match(await page.textContent('dialog .error'), /saldo/); assert.equal(await page.locator('dialog .foot .meter').count(), 0); assert.equal(await page.isDisabled('dialog .go'), false, 'se puede volver a intentar'); assert.equal(await page.inputValue('#prompt'), 'trueno lejano');
 }, { keys: { venice: 'buena' }, venice: { '/audio/queue': (r, json) => json(r, { error: 'Insufficient balance' }, 402) } });
 
 test('grabar con el micrófono crea un botón y abre su hoja', IPHONE, async (page) => {
@@ -277,7 +356,7 @@ test('vista previa: no ofrece lo que ahí no puede funcionar, y dice por qué', 
   await page.route(URL_APP, async (r) => { const page = await r.fetch(); await r.fulfill({ response: page, body: (await page.text()).replace('<title>', '<meta name="botonera-vista-previa"><title>') }); });
   await page.reload(); await ready(page);
   await page.tap('#add'); await page.fill('#search', 'puerta'); await page.keyboard.press('Enter'); await page.waitForSelector('[data-bank=biblioteca] .take');
-  assert.equal(await page.locator('[data-bank=freesound],[data-bank=openverse],[data-bank=wikimedia]').count(), 0); assert.deepEqual(log, []);
+  assert.equal(await page.locator('[data-bank=freesound],[data-bank=openverse],[data-bank=wikimedia]').count(), 0); assert.deepEqual([...log], []);
   await page.getByRole('button', { name: 'Con IA', exact: true }).tap(); assert.match(await page.textContent('dialog'), /En esta vista previa no se puede conectar con Venice/);
   await page.getByText('Grabar', { exact: true }).tap(); assert.match(await page.textContent('dialog'), /En esta vista previa no se puede grabar/); assert.equal(await page.locator('.record').count(), 0);
   await page.tap('.close'); await page.tap('#settings'); assert.equal(await page.locator('#venice-key').count(), 0);
@@ -316,20 +395,27 @@ test('teclado: se llega a un botón y se lanza; Escape lo calla todo', { viewpor
   await page.click('#add'); await page.keyboard.press('Escape'); await until(async () => (await page.locator('dialog').count()) === 0);
 });
 
-test('nada se sale de la pantalla y todo se puede tocar con el dedo', IPHONE, async (page) => {
-  for (const [width, height] of [[320, 568], [375, 667], [390, 763], [430, 880], [844, 390], [744, 1133], [1024, 768], [1376, 1032]]) {
+for (const sizes of [[[320, 568], [340, 640]], [[360, 640], [375, 667]], [[390, 763], [430, 880]], [[844, 390], [744, 1133]], [[1024, 768], [1376, 1032]]]) test(`nada se sale de la pantalla y todo se puede tocar con el dedo: ${sizes.map((s) => s.join('×')).join(' y ')}`, IPHONE, async (page) => {
+  for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height }); await page.waitForTimeout(80);
-    for (const open of [null, '#add', '#settings']) {
-      if (open) { await page.click(open); await page.waitForTimeout(260); }
+    for (const open of [null, '#add', 'sonido', 'frase', 'creado', '#settings']) {
+      if (open?.startsWith('#')) await page.click(open);
+      else if (open) {
+        await openAi(page, open === 'frase' ? 'frase' : 'sonido'); await page.tap('dialog .models summary');
+        if (open === 'creado') { await page.fill('#prompt', 'un ovni aterrizando en el jardín'); await create(page, 1); await create(page, 2); }
+      }
+      await page.waitForTimeout(260);
       const bad = await page.evaluate(() => {
         const root = document.querySelector('dialog') ?? document.body, out = [];
         for (const el of root.querySelectorAll('button,input:not(.hidden),textarea,summary,label.key')) {
-          const b = el.getBoundingClientRect(); if (!b.width || el.closest('.tabs,.line,.colors')) continue;
+          const b = el.getBoundingClientRect(); if (!b.width || el.closest('.tabs,.scroll,.colors')) continue;
           if (b.left < -1 || b.right > innerWidth + 1) out.push(`fuera: ${el.id || el.textContent}`);
           if (b.height < 34 || b.width < 34) out.push(`pequeño: ${el.id || el.textContent} ${b.width | 0}×${b.height | 0}`);
           if (!(el.ariaLabel || el.textContent.trim() || el.labels?.length)) out.push(`sin nombre: ${el.outerHTML.slice(0, 80)}`);
+          if (el.matches('button') && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 2) && !el.matches('.pad')) out.push(`no cabe: ${el.textContent} ${el.scrollWidth}×${el.scrollHeight} en ${el.clientWidth}×${el.clientHeight}`);
         }
         if (document.documentElement.scrollWidth > innerWidth) out.push('desplazamiento lateral');
+        const body = root.querySelector('.body'); if (body && body.clientHeight < 150) out.push(`no queda sitio para la hoja: ${body.clientHeight}`); if (body && body.scrollWidth > body.clientWidth + 1) out.push('la hoja se mueve de lado');
         for (const el of root.querySelectorAll('input,summary')) { el.scrollIntoView(); if (root.scrollTop || root.scrollLeft) { out.push(`la hoja se descoloca al ir a ${el.id || el.textContent}`); break; } }
         for (const b of document.querySelectorAll('.grid .pad b')) if (b.scrollWidth > b.clientWidth + 1) out.push(`texto cortado: ${b.textContent}`);
         return out;
@@ -338,12 +424,12 @@ test('nada se sale de la pantalla y todo se puede tocar con el dedo', IPHONE, as
       if (open) await page.keyboard.press('Escape');
     }
   }
-});
+}, { keys: { venice: 'buena' } });
 
 let failed = 0;
-const queue = tests.filter((t) => t.name.toLowerCase().includes(only)), started = Date.now();
-async function runOne({ name, options, run }, extra) {
-  const context = await browser.newContext({ serviceWorkers: 'block', permissions: ['microphone'], ...options }), page = await context.newPage(), problems = [], state = { wait: Boolean(extra.waiting) };
+const queue = tests.filter((t, i) => t.name.toLowerCase().includes(only) && i % parts === part - 1), total = queue.length, started = Date.now();
+async function runOne({ name, options, run, extra }) {
+  const context = await browser.newContext({ serviceWorkers: 'block', permissions: ['microphone'], ...options }), page = await context.newPage(), problems = [], state = { wait: Boolean(extra.waiting) }, from = Date.now();
   page.setDefaultTimeout(8000);
   page.on('pageerror', (e) => problems.push(e.stack));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|net::ERR|CORS policy/.test(m.text())) problems.push(m.text()); });
@@ -352,13 +438,13 @@ async function runOne({ name, options, run }, extra) {
   try {
     await page.goto(URL_APP); await ready(page); await run(page, { context, log, state });
     assert.deepEqual(problems, [], 'errores en la consola');
-    console.log(`✓ ${name}`);
+    console.log(`✓ ${name} (${((Date.now() - from) / 1000).toFixed(1)} s)`);
   } catch (error) {
-    failed++; console.log(`✗ ${name}\n    ${String(error.stack).split('\n').slice(0, 12).join('\n    ')}`);
-    if (process.env.FOTOS) await page.screenshot({ path: `${process.env.FOTOS}/fallo-${failed}.png` }).catch(() => {});
+    failed++; console.log(`✗ ${name}\n    ${String(error.stack).split('\n').slice(0, Number(process.env.LINEAS ?? 12)).join('\n    ')}${problems.length ? `\n    consola: ${problems.join('\n')}` : ''}`);
+    if (process.env.FOTOS) await page.screenshot({ path: `${process.env.FOTOS}/fallo-${part}-${failed}.png` }).catch(() => {});
   }
   await context.close();
 }
-await Promise.all(Array.from({ length: 5 }, async () => { while (queue.length) { const t = queue.shift(); await runOne(t, t.extra); } }));
-console.log(`${failed ? `${failed} fallos` : 'Todo bien'} en ${((Date.now() - started) / 1000).toFixed(0)} s`);
+await Promise.all(Array.from({ length: Number(process.env.A_LA_VEZ ?? 5) }, async () => { while (queue.length) await runOne(queue.shift()); }));
+console.log(`${failed ? `${failed} fallos` : 'Todo bien'}: ${total - failed} de ${total} en ${((Date.now() - started) / 1000).toFixed(0)} s`);
 await browser.close(); server.close(); process.exit(failed ? 1 : 0);

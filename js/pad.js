@@ -30,6 +30,13 @@ function makeCredit(raw) {
   };
 }
 
+/** Con qué se pidió a la IA, para poder pedir otra versión. Lo que no se entienda se quita. */
+function cleanMade(raw) {
+  if (!['sonido', 'frase'].includes(raw?.kind) || !text(raw.text, 400)) return null;
+  const words = raw.kind === 'frase' ? ['language', 'how', 'accent', 'voice'].filter((key) => typeof raw[key] === 'string').map((key) => [key, raw[key].slice(0, 160)]) : [];
+  return { kind: raw.kind, text: text(raw.text, 400), ...Object.fromEntries(words), ...(Number.isFinite(raw.seconds) && { seconds: raw.seconds }), ...(raw.loop === true && { loop: true }) };
+}
+
 export function makePad(raw) {
   const name = text(raw.name, NAME_MAX) || 'Sin nombre';
   const duration = number(raw.duration, 0, 3600, 0);
@@ -42,7 +49,7 @@ export function makePad(raw) {
     volume: number(raw.volume, 0, MAX_VOLUME, 1), loop: raw.loop === true, again: ['stop', 'restart'].includes(raw.again) ? raw.again : null,
     duration, start, end: end !== null && end < duration ? end : null, seam, gain: number(raw.gain, 0.01, 16, 1),
     file: typeof raw.file === 'string' && /^[\w./-]+$/.test(raw.file) ? raw.file : null,
-    prompt: text(raw.prompt, 600) || null, credit: makeCredit(raw.credit),
+    prompt: text(raw.prompt, 600) || null, made: cleanMade(raw.made), credit: makeCredit(raw.credit),
     job: typeof raw.job?.queue_id === 'string' && typeof raw.job?.model === 'string' ? { model: raw.job.model, queue_id: raw.job.queue_id } : null,
     created: number(raw.created, 0, Number.MAX_SAFE_INTEGER, 0),
   };

@@ -4,7 +4,7 @@ Botonera de sonidos para iPhone y iPad. Se toca un botón y suena.
 
 - **106 botones de serie** en siete pestañas: concurso, humor, animales, naturaleza, casa y calle, magia y acción, avisos.
 - **Buscador** que añade sonidos nuevos: una biblioteca de 522 sonidos libres que viene con la app, Freesound y Wikimedia. Se escribe en español.
-- **Crear con IA:** se describe un sonido y se crea con tu clave de Venice.
+- **Crear con IA** (con tu clave de Venice): se describe un sonido, o se escribe una frase y la app la dice, en español o en inglés. Hay veinte maneras de decirla, o la que escribas («como un pirata cansado»), y se eligen el acento, la voz y el modelo.
 - También se puede **grabar** con el micrófono y **cargar archivos**.
 
 ## Ponerla en el iPhone y el iPad
@@ -32,9 +32,13 @@ Las dos se ponen en *Ajustes*. Se guardan solo en ese dispositivo, viajan única
 **Venice** (para crear con IA)
 1. Entra en [venice.ai → Ajustes → API](https://venice.ai/settings/api).
 2. Crea una clave de tipo *Inference Only* con un **límite de gasto** (*Epoch Consumption Limits*). Así, si alguien la consiguiera, el daño tiene tope.
-3. Pégala en la app. Un efecto de hasta 4 segundos cuesta 0,01 $ y uno de 5 segundos, 0,02 $ (diciembre de 2026); la app enseña el precio antes de crear.
+3. Pégala en la app. Con los modelos recomendados, un efecto cuesta 1 o 2 céntimos de dólar y una frase, menos de 1 (diciembre de 2026). La app enseña el precio antes de crear.
 
-Los sonidos que crees son para tu uso. El modelo que se usa es de ElevenLabs y [sus condiciones](https://elevenlabs.io/creative-terms) no permiten repartirlos sueltos ni en colecciones, así que **no los subas a este repositorio**. Por eso el paquete «Sonidos con Venice» va en un archivo aparte, que se carga en cada dispositivo con *Ajustes → Cargar copia*.
+Lo que crees es para tu uso, y cada modelo tiene sus condiciones. Las [de ElevenLabs](https://elevenlabs.io/creative-terms), que es el recomendado para los efectos, no permiten repartir los sonidos sueltos ni en colecciones, así que **no los subas a este repositorio**. Por eso el paquete «Sonidos con Venice» va en un archivo aparte, que se carga en cada dispositivo con *Ajustes → Cargar copia*.
+
+**Elegir el modelo de IA**: está abajo del todo en *Con IA → Modelo*. Cada uno sale con su precio y con lo que hace mejor, y la app recuerda tu elección para sonidos y frases por separado. La lista es la que Venice ofrece en ese momento: si añade un modelo que sirva, aparece solo.
+
+**Cómo dicen las frases los modelos**: Gemini, el recomendado, hace caso a casi todo, también a lo que escribas y a los acentos. ElevenLabs v3 y v4 entienden las maneras más comunes. Los demás leen a su manera, y la app no enseña lo que no van a cumplir. Rapear, de momento, sale a ratos.
 
 **Freesound** (gratis, para uso personal)
 1. Crea una cuenta en [freesound.org](https://freesound.org/home/register/).
@@ -50,6 +54,9 @@ Todas las páginas de `chustibiri-dotcom.github.io` comparten origen: si publica
 | Lanzar un sonido | Tócalo. Los cortos vuelven a empezar si los tocas otra vez; los largos y los que se repiten se paran |
 | Callar todo | *Parar todo*. Si lo mantienes pulsado, se apaga poco a poco |
 | Añadir un sonido | *Añadir* y elige: buscar, con IA, grabar o archivo |
+| Que diga una frase | *Añadir → Con IA → Una frase*. Escríbela, elige cómo la dice y toca *Crear*. Si eliges *Inglés* y la escribes en español, la traduce |
+| Elegir entre varias versiones | Lo que creas suena al llegar. *Otra versión* hace otra, y en *Mis sonidos* se queda la que marques |
+| Repetir algo hecho con IA | *Editar*, tócalo y *Otra versión con IA*: se abre como lo pediste |
 | Cambiar un botón | *Editar* y tócalo: nombre, color, icono, volumen, recorte, repetición, favorito |
 | Ordenar | *Editar* y arrastra |
 | Pasar mis sonidos al iPad | *Ajustes → Guardar copia*, envíala por AirDrop, y en el iPad *Ajustes → Cargar copia* |

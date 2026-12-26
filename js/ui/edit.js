@@ -9,7 +9,8 @@ import { toast } from './toast.js';
 
 const SHORTEST = 0.05; // segundos que tienen que quedar al recortar
 
-export function openEdit(app, id) {
+/** `again`: si se ofrece pedir otra versión de lo hecho con IA. */
+export function openEdit(app, id, { again: offer = true } = {}) {
   const { board, sounds, player, engine } = app;
   let pad = board.get(id), frame = 0;
   if (!pad) return null;
@@ -64,7 +65,9 @@ export function openEdit(app, id) {
   async function restore() { engine.stop(id); pad = await board.reset(id); app.refresh(); sheet.close(); openEdit(app, id); }
 
   const credit = pad.credit && h('p', { class: 'hint' }, `Sonido: «${pad.credit.title}», de ${pad.credit.author} (${pad.credit.license.label}). `, pad.credit.page && h('a', { href: pad.credit.page, target: '_blank', rel: 'noopener noreferrer' }, pad.credit.bank || 'Ver origen'));
-  const origin = pad.kind === 'ia' && h('p', { class: 'hint' }, `Creado con IA: «${pad.prompt}»`);
+  const made = pad.made ?? (pad.prompt && { kind: 'sonido', text: pad.prompt });
+  const origin = pad.kind === 'ia' && h('div', { class: 'field' }, h('p', { class: 'hint' }, `Creado con IA: «${pad.prompt}»`),
+    offer && made && app.external && !pad.job && h('div', { class: 'wrap' }, h('button', { type: 'button', class: 'key plain', onclick: () => { sheet.close(); app.again(made); } }, glyph('spark'), 'Otra versión con IA')));
   const trimmer = h('div', { class: 'field' });
 
   paintSample();

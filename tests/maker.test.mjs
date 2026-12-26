@@ -5,17 +5,20 @@ import { makePad } from '../js/pad.js';
 
 const fail = (kind) => Object.assign(new Error(kind), { kind });
 
-const MODEL = { id: 'efectos', loop: false, min: 1, max: 22 };
+const PLAN = { prompt: 'a creaking door', name: 'Puerta vieja', icon: 'door', seconds: 4, loop: false };
 
-function setup({ collect = async () => ({ bytes: new ArrayBuffer(8), mime: 'audio/mpeg' }), save = async () => {}, mine = [], lists = [] } = {}) {
+function setup({ collect = async () => ({ bytes: new ArrayBuffer(8), mime: 'audio/mpeg' }), speak = async () => ({ bytes: new ArrayBuffer(8), mime: 'audio/wav' }), save = async () => {}, mine = [] } = {}) {
   const log = [], pads = new Map(mine.map((p) => [p.id, makePad(p)]));
   let n = 0;
+  const ai = {
+    order: async ({ kind = 'sonido', text, plan }) => {
+      log.push(`pide ${text}${plan ? ' sin preparar' : ''}`); const pad = { name: kind === 'frase' ? 'Hola' : PLAN.name, icon: 'door', prompt: text, loop: false, made: { kind, text } };
+      return kind === 'frase' ? { speech: { input: text }, said: text, pad } : { job: { model: 'efectos', queue_id: `q${++n}` }, plan: plan ?? PLAN, pad: { ...pad, duration: 4 } };
+    },
+  };
   const venice = {
-    effectModels: async () => { log.push('modelos'); return lists.shift() ?? [MODEL]; },
-    price: async (model, seconds) => seconds * 0.002,
-    plan: async (text) => { log.push(`plan ${text}`); return { prompt: 'a creaking door', name: 'Puerta vieja', icon: 'door', seconds: 4, loop: false }; },
-    queue: async ({ model, prompt, seconds, loop }) => { log.push(`queue ${model.id} ${prompt} ${seconds} ${loop}`); return { model: model.id, queue_id: `q${++n}` }; },
     collect: async (job, options) => { log.push(`collect ${job.queue_id}`); options.onProgress?.(0.5); return collect(job); },
+    speak: async ({ input }) => { log.push(`speak ${input}`); return speak(); },
     finish: async (job) => { log.push(`finish ${job.queue_id}`); },
   };
   const board = {
@@ -24,7 +27,7 @@ function setup({ collect = async () => ({ bytes: new ArrayBuffer(8), mime: 'audi
   };
   const importer = { add: async ({ bytes, mime, ...fields }) => { await save(); return board.add({ duration: 4, ...fields, job: null }); } };
   let id = 0;
-  const maker = createMaker({ venice, board, importer, newId: () => `id${++id}`, wait: async () => {} });
+  const maker = createMaker({ venice, ai, board, importer, newId: () => `id${++id}` });
   return { maker, log, pads };
 }
 
@@ -34,20 +37,15 @@ test('crea el botón antes de esperar, y al llegar el sonido lo completa y lo bo
   assert.equal(pads.get(pad.id).job.queue_id, 'q1'); assert.equal(pad.name, 'Puerta vieja'); assert.equal(pad.icon, 'door'); assert.equal(pad.kind, 'ia');
   const final = await done;
   assert.equal(final.id, pad.id); assert.equal(final.job, null); assert.equal(final.prompt, 'una puerta vieja');
-  assert.deepEqual(log, ['modelos', 'plan una puerta vieja', 'queue efectos a creaking door 4 false', 'add Puerta vieja en marcha', 'collect q1', 'add Puerta vieja', 'finish q1']);
-});
-
-test('la duración y el bucle elegidos a mano mandan', async () => {
-  const { maker, log } = setup();
-  const { pad, done } = await maker.create({ text: 'lluvia', seconds: 12, loop: true }); await done;
-  assert.ok(log.includes('queue efectos a creaking door 12 true')); assert.equal(pad.loop, true);
+  assert.deepEqual(final.made, { kind: 'sonido', text: 'una puerta vieja' });
+  assert.deepEqual(log, ['pide una puerta vieja', 'add Puerta vieja en marcha', 'collect q1', 'add Puerta vieja', 'finish q1']);
 });
 
 test('otra versión no vuelve a preparar la descripción', async () => {
   const { maker, log } = setup();
   const first = await maker.create({ text: 'puerta' }); await first.done;
   const second = await maker.create({ text: 'puerta', plan: first.plan }); await second.done;
-  assert.equal(log.filter((l) => l.startsWith('plan')).length, 1); assert.notEqual(second.pad.id, first.pad.id);
+  assert.deepEqual(log.filter((l) => l.startsWith('pide')), ['pide puerta', 'pide puerta sin preparar']); assert.notEqual(second.pad.id, first.pad.id);
 });
 
 test('si Venice lo rechaza, el botón a medias desaparece y se explica', async () => {
@@ -75,11 +73,6 @@ test('al abrir la app se recogen los que quedaron a medias, sin volver a pagar',
   assert.equal(maker.progress('a'), null);
 });
 
-test('el precio se calcula para la duración elegida', async () => {
-  const { maker } = setup();
-  assert.equal(await maker.price(10), 0.02);
-});
-
 test('si se elimina el botón mientras se crea, no reaparece', async () => {
   let arrive; const { maker, pads, log } = setup({ collect: () => new Promise((r) => { arrive = () => r({ bytes: new ArrayBuffer(8), mime: 'audio/mpeg' }); }) });
   const { pad, done } = await maker.create({ text: 'x' });
@@ -94,14 +87,12 @@ test('si se le cambia el nombre mientras se crea, se respeta', async () => {
   const final = await done; assert.equal(final.name, 'Mi puerta'); assert.equal(final.color, 'azul');
 });
 
-test('si la lista de modelos llega vacía, vuelve a preguntar', async () => {
-  const { maker, log } = setup({ lists: [[]] });
-  assert.equal(await maker.price(5), 0.01); assert.equal(log.filter((l) => l === 'modelos').length, 2);
-  await maker.price(3); assert.equal(log.filter((l) => l === 'modelos').length, 2); // la buena sí se recuerda
+test('una frase que se dice al momento no aparece en el tablero hasta que ha llegado', async () => {
+  let arrive; const { maker, pads, log } = setup({ speak: () => new Promise((r) => { arrive = () => r({ bytes: new ArrayBuffer(8), mime: 'audio/wav' }); }) });
+  const { pad, said, done } = await maker.create({ kind: 'frase', text: 'Hola' }); assert.equal(said, 'Hola'); assert.equal(pad.name, 'Hola'); assert.equal(pad.job, null); assert.equal(pads.size, 0, 'si se cierra la app a medias, no queda un botón mudo');
+  arrive(); const final = await done; assert.equal(final.id, pad.id); assert.equal(final.kind, 'ia'); assert.equal(final.duration, 4); assert.ok(final.created > 0); assert.deepEqual(final.made, { kind: 'frase', text: 'Hola' }); assert.equal(pads.size, 1); assert.deepEqual(log, ['pide Hola', 'speak Hola', 'add Hola'], 'no hay nada que borrar de Venice');
 });
 
-test('si de verdad no hay modelos lo dice sin cobrar, y la próxima vez lo intenta de nuevo', async () => {
-  const { maker, log } = setup({ lists: [[], [], []] });
-  await assert.rejects(maker.create({ text: 'puerta' }), /ningún modelo/); assert.ok(!log.some((l) => /^(plan|queue)/.test(l)));
-  const { done } = await maker.create({ text: 'puerta' }); assert.equal((await done).job, null);
+test('si una frase no llega, no queda nada a medias', async () => {
+  const { maker, pads } = setup({ speak: async () => { throw fail('silent'); } }), { done } = await maker.create({ kind: 'frase', text: 'Hola' }); await assert.rejects(done, { kind: 'silent' }); assert.equal(pads.size, 0);
 });

@@ -36,3 +36,12 @@ test('seam solo admite valores razonables', () => {
   assert.equal(makePad({ id: 'a', name: 'x', seam: 99 }).seam, 2);
   assert.equal(makePad({ id: 'a', name: 'x', seam: 'nada' }).seam, null);
 });
+
+test('un botón recuerda con qué se pidió a la IA, y de eso solo entra lo que se entiende', () => {
+  const made = (raw) => makePad({ id: 'a', name: 'x', made: raw }).made;
+  assert.deepEqual(made({ kind: 'frase', text: ' Hola ', language: 'en', how: 'Gritando', accent: 'londres', voice: 'Kore', clave: 'x' }), { kind: 'frase', text: 'Hola', language: 'en', how: 'Gritando', accent: 'londres', voice: 'Kore' });
+  assert.deepEqual(made({ kind: 'sonido', text: 'lluvia', seconds: 12, loop: true }), { kind: 'sonido', text: 'lluvia', seconds: 12, loop: true });
+  assert.deepEqual(made({ kind: 'sonido', text: 'lluvia', seconds: '12', loop: 'sí', how: 4 }), { kind: 'sonido', text: 'lluvia' });
+  for (const bad of [undefined, null, 'x', {}, { kind: 'otro', text: 'x' }, { kind: 'frase', text: '  ' }]) assert.equal(made(bad), null);
+  assert.equal(made({ kind: 'sonido', text: 'x'.repeat(900) }).text.length, 400);
+});

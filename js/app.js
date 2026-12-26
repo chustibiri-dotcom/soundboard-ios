@@ -6,6 +6,7 @@ import { createSounds } from './sounds.js';
 import { createPlayer } from './player.js';
 import { createImporter } from './importer.js';
 import { createVenice } from './venice.js';
+import { createAi } from './ai.js';
 import { createMaker } from './maker.js';
 import { createFinder } from './finder.js';
 import { createPreview } from './preview.js';
@@ -19,7 +20,7 @@ import { openSettings } from './ui/settings.js';
 import { toast } from './ui/toast.js';
 import { $, h, glyph, press, dragAnywhere } from './ui/dom.js';
 
-const settings = loadSettings({ volume: 90, size: 'm', solo: false, mix: false, awake: true, compatible: false, venice: '', freesound: '', installHint: true });
+const settings = loadSettings({ volume: 90, size: 'm', solo: false, mix: false, awake: true, compatible: false, models: {}, language: 'es', accents: {}, voices: {}, venice: '', freesound: '', installHint: true });
 const external = !document.querySelector('meta[name=botonera-vista-previa]'); // la vista previa no puede salir a internet
 
 const json = async (file) => { const r = await fetch(file); if (!r.ok) throw new Error(file); return r.json(); };
@@ -36,7 +37,8 @@ const engine = createEngine({
 const sounds = createSounds({ store });
 const importer = createImporter({ board, store, onReady: sounds.keep });
 const venice = createVenice({ getKey: () => settings.get('venice') });
-const maker = createMaker({ venice, board, importer, onChange: (id) => grid?.paintMaking(id) });
+const ai = createAi({ venice });
+const maker = createMaker({ venice, ai, board, importer, onChange: (id) => grid?.paintMaking(id) });
 const finder = createFinder({ loadIndex, getKey: () => settings.get('freesound'), external });
 const preview = createPreview({ onError: () => toast('No he podido reproducir este sonido.') });
 const player = createPlayer({
@@ -45,13 +47,14 @@ const player = createPlayer({
 });
 
 const app = {
-  board, store, settings, engine, sounds, player, importer, venice, maker, finder, preview, banks, catalog, external, offlineFiles: [],
+  board, store, settings, engine, sounds, player, importer, venice, ai, maker, finder, preview, banks, catalog, external, offlineFiles: [],
   refresh() { grid.render(); display.refresh(); },
   show: (tab, options) => grid.show(tab, options),
-  edit: (id) => openEdit(app, id),
+  edit: (id, options) => openEdit(app, id, options),
+  again: (made) => openAdd(app, 'crear', { again: made }),
   settingsSheet: (focus) => openSettings(app, focus),
-  /** Un sonido propio acaba de entrar: se enseña dónde ha quedado. */
-  added(pad) { grid.show(MINE, { highlight: pad.id }); display.refresh(); navigator.storage?.persist?.().catch(() => {}); if (!store.persistent) toast('Este navegador no deja guardar: al cerrar se perderán tus sonidos.'); },
+  /** Un sonido propio acaba de entrar: se enseña dónde ha quedado, salvo que ya se esté en otra cosa. */
+  added(pad, { show = true } = {}) { if (show) grid.show(MINE, { highlight: pad.id }); else grid.render(); display.refresh(); navigator.storage?.persist?.().catch(() => {}); if (!store.persistent) toast('Este navegador no deja guardar: al cerrar se perderán tus sonidos.'); },
   async remove(id) {
     engine.stop(id);
     const undo = await board.remove(id);
@@ -70,7 +73,7 @@ let grid, display;
 const NOTE = 'Toca o arrastra un botón';
 grid = createGrid({
   board, engine, player, maker,
-  onEdit: app.edit, onAdd: (way) => openAdd(app, way), onShow: (pads) => sounds.warm(pads), onNote: (editing) => display?.note(editing ? NOTE : ''),
+  onEdit: (id) => app.edit(id), onAdd: (way) => openAdd(app, way), onShow: (pads) => sounds.warm(pads), onNote: (editing) => display?.note(editing ? NOTE : ''),
 });
 display = createDisplay({ engine, get: board.get, padElement: grid.element });
 for (const key of ['size', 'mix', 'compatible']) app.apply(key);

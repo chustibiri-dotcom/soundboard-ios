@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createVenice, VeniceError, shortName, pickPlanner } from '../js/venice.js';
+import { createVenice, VeniceError, shortName, pickPlanner, lineName } from '../js/venice.js';
+import { veniceList, voiceList, realModels } from './helpers.mjs';
 
 const spec = (o) => ({ offline: false, privacy: 'anonymized', ...o });
 const MUSIC = { data: [
@@ -27,7 +28,7 @@ function setup(routes = {}, key = 'clave-de-prueba') {
   const all = { 'GET /models?type=music': json(MUSIC), 'GET /models?type=text': json(TEXT), ...routes };
   const fetch = async (url, init = {}) => {
     const name = `${init.method ?? 'GET'} ${String(url).replace('https://api.venice.ai/api/v1', '')}`;
-    calls.push({ name, headers: init.headers ?? {}, body: init.body ? JSON.parse(init.body) : undefined });
+    calls.push({ name, headers: init.headers ?? {}, signal: init.signal, body: init.body ? JSON.parse(init.body) : undefined });
     const list = [].concat(all[name] ?? json({ error: 'no existe' }, 404)); const n = used[name] = (used[name] ?? -1) + 1;
     const answer = list[Math.min(n, list.length - 1)];
     if (answer instanceof Error) throw answer;
@@ -37,44 +38,58 @@ function setup(routes = {}, key = 'clave-de-prueba') {
   return { venice, calls, waits, of: (name) => calls.filter((c) => c.name === name) };
 }
 
-test('effectModels ofrece solo generadores de efectos disponibles, el de ElevenLabs primero', async () => {
-  const models = await setup().venice.effectModels();
-  assert.deepEqual(models.map((m) => m.id), ['elevenlabs-sound-effects-v2', 'mmaudio-v2-text-to-audio']);
-  assert.deepEqual([models[0].min, models[0].max, models[0].loop], [1, 22, true]);
+test('la lista junta los modelos de sonido y los que hablan al momento, sin repetir ninguno', async () => {
+  const ids = realModels.map((m) => m.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ['elevenlabs-sound-effects-v2', 'elevenlabs-tts-v4-turbo', 'tts-gemini-3-8-flash', 'tts-kokoro']) assert.ok(ids.includes(id), id);
+  assert.ok(!ids.some((id) => id.endsWith('-studio')), 'los «studio» son los mismos, pero por encargo');
+  assert.ok(!ids.includes('elevenlabs-voice-changer')); assert.equal(realModels.filter((m) => m.now).length, voiceList.data.length);
+  const alone = veniceList.data.find((m) => m.id === 'tts-xai-v1-studio'), { venice } = setup({ 'GET /models?type=music': json({ data: [alone] }), 'GET /models?type=tts': json({ data: [] }) });
+  assert.deepEqual((await venice.models()).map((m) => m.id), ['tts-xai-v1-studio'], 'si solo está por encargo, se queda');
 });
 
-test('price pregunta el precio exacto y no repite la misma pregunta', async () => {
+test('lo que Venice tiene apagado no se ofrece', async () => {
+  const ids = (await setup({ 'GET /models?type=tts': json({ data: [] }) }).venice.models()).map((m) => m.id);
+  assert.ok(ids.includes('elevenlabs-sound-effects-v2')); assert.ok(!ids.includes('viejo-sound-effects')); assert.ok(!ids.includes('elevenlabs-voice-changer'));
+});
+
+const PRICE = { model: 'elevenlabs-sound-effects-v2', duration_seconds: 5 }, RAIN = { ...PRICE, prompt: 'Heavy rain on a window' };
+
+test('quote pregunta el precio exacto y no repite la misma pregunta', async () => {
   const { venice, of } = setup({ 'POST /audio/quote': json({ quote: 0.0115 }) });
-  const [model] = await venice.effectModels();
-  assert.equal(await venice.price(model, 5), 0.0115); assert.equal(await venice.price(model, 5), 0.0115);
-  assert.equal(of('POST /audio/quote').length, 1);
-  assert.deepEqual(of('POST /audio/quote')[0].body, { model: model.id, duration_seconds: 5 });
-});
-
-test('queue manda solo lo que el modelo admite', async () => {
-  const { venice, of } = setup({ 'POST /audio/queue': json({ model: 'x', queue_id: 'q1', status: 'QUEUED' }) });
-  const [eleven, mm] = await venice.effectModels();
-  await venice.queue({ model: eleven, prompt: 'Heavy rain on a window', seconds: 40, loop: true });
-  await venice.queue({ model: mm, prompt: 'Heavy rain on a window', seconds: 3.4, loop: true });
-  const [a, b] = of('POST /audio/queue').map((c) => c.body);
-  assert.deepEqual(a, { model: 'elevenlabs-sound-effects-v2', prompt: 'Heavy rain on a window', duration_seconds: 22, loop: true });
-  assert.deepEqual(b, { model: 'mmaudio-v2-text-to-audio', prompt: 'Heavy rain on a window', duration_seconds: 3 });
-});
-
-test('queue alarga una descripción demasiado corta y recorta la que se pasa', async () => {
-  const { venice, of } = setup({ 'POST /audio/queue': json({ model: 'x', queue_id: 'q1' }) });
-  const [eleven] = await venice.effectModels();
-  await venice.queue({ model: eleven, prompt: 'boing', seconds: 1 });
-  await venice.queue({ model: eleven, prompt: 'a'.repeat(900), seconds: 1 });
-  const [short, long] = of('POST /audio/queue').map((c) => c.body.prompt);
-  assert.match(short, /^boing/); assert.ok(short.length >= 10); assert.equal(long.length, 450);
+  assert.equal(await venice.quote(PRICE), 0.0115); assert.equal(await venice.quote(PRICE), 0.0115);
+  assert.equal(of('POST /audio/quote').length, 1); assert.deepEqual(of('POST /audio/quote')[0].body, PRICE);
+  assert.equal(await setup({ 'POST /audio/quote': json({}, 500) }).venice.quote(PRICE), null, 'si no se sabe, no se inventa');
 });
 
 test('queue no se repite sola si falla: podría cobrarse dos veces', async () => {
   const { venice, of } = setup({ 'POST /audio/queue': new TypeError('Load failed') });
-  const [model] = await venice.effectModels();
-  await assert.rejects(venice.queue({ model, prompt: 'Heavy rain falling', seconds: 5 }), { kind: 'network' });
+  await assert.rejects(venice.queue(RAIN), { kind: 'network' });
   assert.equal(of('POST /audio/queue').length, 1);
+});
+
+const wav = () => new Response(Uint8Array.from([82, 73, 70, 70]), { headers: { 'content-type': 'audio/wav; charset=binary' } });
+
+test('speak manda la petición tal cual y devuelve el audio', async () => {
+  const { venice, calls } = setup({ 'POST /audio/speech': wav() }), order = { model: 'tts-gemini-3-8-flash', voice: 'Kore', input: 'Hola', language: 'Spanish (Spain)' }, sound = await venice.speak(order);
+  assert.equal(sound.mime, 'audio/wav'); assert.equal(sound.bytes.byteLength, 4); assert.deepEqual(calls[0].body, order); assert.equal(calls[0].headers.Authorization, 'Bearer clave-de-prueba');
+});
+
+test('si Venice está lleno, speak espera y lo pide otra vez, porque no lo ha cobrado; pero no sin fin', async () => {
+  const full = json({ error: 'Rate limit exceeded' }, 429), { venice, calls, waits } = setup({ 'POST /audio/speech': [full, json({}, 503), wav()] });
+  assert.equal((await venice.speak({})).bytes.byteLength, 4); assert.equal(calls.length, 3); assert.ok(waits.length === 2 && waits.every((ms) => ms >= 1500));
+  const never = setup({ 'POST /audio/speech': full }); await assert.rejects(never.venice.speak({}), { kind: 'limit' }); assert.equal(never.calls.length, 3);
+});
+
+test('lo que no va a cambiar por insistir se dice a la primera', async () => {
+  for (const [status, kind] of [[401, 'key'], [402, 'balance'], [400, 'request'], [422, 'content'], [500, 'server']]) { const { venice, calls } = setup({ 'POST /audio/speech': json({ error: 'x' }, status) }); await assert.rejects(venice.speak({}), { kind }); assert.equal(calls.length, 1, kind); }
+  const off = setup({ 'POST /audio/speech': new TypeError('Load failed') }); await assert.rejects(off.venice.speak({}), { kind: 'network' }); assert.equal(off.calls.length, 1, 'puede que lo haya cobrado');
+  await assert.rejects(setup({ 'POST /audio/speech': json({ message: 'hola' }) }).venice.speak({}), { kind: 'server' }, 'eso no es audio');
+});
+
+test('a un modelo que no contesta no se le espera para siempre', async () => {
+  const { venice, calls } = setup({ 'POST /audio/speech': Object.assign(new Error('signal timed out'), { name: 'TimeoutError' }) });
+  await assert.rejects(venice.speak({}), (e) => e.kind === 'silent' && /otro modelo/.test(e.message)); assert.ok(calls[0].signal, 'lleva un límite de tiempo');
 });
 
 const JOB = { model: 'elevenlabs-sound-effects-v2', queue_id: 'q1' };
@@ -116,28 +131,28 @@ test('los errores se explican en español y con su tipo', async () => {
 
 test('sin clave no se llega a llamar a Venice', async () => {
   const { venice, calls } = setup({}, '');
-  await assert.rejects(venice.queue({ model: { id: 'x', min: 1, max: 5 }, prompt: 'Heavy rain falling', seconds: 2 }), { kind: 'key' });
+  await assert.rejects(venice.queue(RAIN), { kind: 'key' }); await assert.rejects(venice.speak({ input: 'Hola' }), { kind: 'key' });
   assert.equal(calls.length, 0);
 });
 
 test('la clave viaja solo en la cabecera de autorización', async () => {
   const { venice, calls } = setup({ 'POST /audio/queue': json({ model: 'x', queue_id: 'q1' }) });
-  const [model] = await venice.effectModels();
-  await venice.queue({ model, prompt: 'Heavy rain falling', seconds: 2 });
+  assert.deepEqual(await venice.queue(RAIN), { model: RAIN.model, queue_id: 'q1' });
   assert.equal(calls.at(-1).headers.Authorization, 'Bearer clave-de-prueba');
   assert.ok(calls.every((c) => !c.name.includes('clave-de-prueba') && !JSON.stringify(c.body ?? {}).includes('clave-de-prueba')));
 });
 
 const chat = (content) => json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
-const GOOD = { prompt: 'Old wooden door creaking open slowly', name: 'Puerta vieja', icon: 'door', seconds: 4, loop: false };
+const SHAPE = { type: 'object', additionalProperties: false, required: ['name'], properties: { name: { type: 'string' } } };
 
-test('plan convierte una frase en español en todo lo necesario para el botón', async () => {
-  const { venice, of } = setup({ 'POST /chat/completions': chat(JSON.stringify(GOOD)) });
-  assert.deepEqual(await venice.plan('una puerta vieja que chirría'), GOOD);
+test('ask pregunta al modelo de texto y entiende su respuesta aunque venga con adornos', async () => {
+  const { venice, of } = setup({ 'POST /chat/completions': chat('```json\n{"name":"Puerta"}\n``` ¡listo!') });
+  assert.deepEqual(await venice.ask('Pon nombre.', SHAPE, 'una puerta vieja'), { name: 'Puerta' });
   const { body } = of('POST /chat/completions')[0];
   assert.equal(body.model, 'bueno', 'el más barato que devuelve JSON y puede ir sin razonar');
-  assert.equal(body.reasoning_effort, 'none'); assert.equal(body.venice_parameters.include_venice_system_prompt, false);
-  assert.match(JSON.stringify(body.messages), /una puerta vieja que chirría/);
+  assert.equal(body.reasoning_effort, 'none'); assert.equal(body.venice_parameters.include_venice_system_prompt, false); assert.deepEqual(body.response_format.json_schema.schema, SHAPE);
+  assert.deepEqual(body.messages.map((m) => m.content), ['Pon nombre.', 'una puerta vieja']);
+  await assert.rejects(setup({ 'POST /chat/completions': chat('no sé') }).venice.ask('x', SHAPE, 'y')); await assert.rejects(setup({ 'POST /chat/completions': json({}, 402) }).venice.ask('x', SHAPE, 'y'), { kind: 'balance' });
 });
 
 test('para preparar la descripción elige el modelo que mejor lo hace, sin versiones sin filtro ni caras', () => {
@@ -151,20 +166,6 @@ test('para preparar la descripción elige el modelo que mejor lo hace, sin versi
   assert.equal(best(cheap, luna), 'luna'); assert.equal(best(cheap, free), undefined);
 });
 
-test('plan tolera texto alrededor del JSON y corrige valores raros', async () => {
-  const messy = '```json\n' + JSON.stringify({ ...GOOD, name: 'Un nombre larguísimo que no cabe en ningún botón', icon: 'inventado', seconds: 900, loop: 'sí' }) + '\n``` ¡listo!';
-  const plan = await setup({ 'POST /chat/completions': chat(messy) }).venice.plan('una puerta vieja que chirría');
-  assert.ok(plan.name.length <= 24); assert.equal(plan.icon, 'door'); assert.equal(plan.seconds, 22); assert.equal(plan.loop, false);
-});
-
-test('si la IA de texto falla, el sonido se puede crear igual', async () => {
-  for (const answer of [chat('no sé'), json({}, 500), new TypeError('Load failed')]) {
-    const plan = await setup({ 'POST /chat/completions': answer }).venice.plan('una puerta vieja que chirría');
-    assert.match(plan.prompt, /door old creak/); assert.match(plan.prompt, /una puerta vieja que chirría/);
-    assert.equal(plan.name, 'Puerta vieja que chirría'); assert.equal(plan.icon, 'door'); assert.equal(plan.seconds, 5); assert.equal(plan.loop, false);
-  }
-});
-
 test('el nombre del botón es corto y no se queda a medias', () => {
   const cases = {
     'el sonido de un trombón triste': 'Trombón triste',
@@ -175,15 +176,19 @@ test('el nombre del botón es corto y no se queda a medias', () => {
   for (const [text, name] of Object.entries(cases)) assert.equal(shortName(text), name);
 });
 
-test('plan sí avisa si el problema es la clave o el saldo', async () => {
-  await assert.rejects(setup({ 'POST /chat/completions': json({}, 401) }).venice.plan('puerta'), { kind: 'key' });
-  await assert.rejects(setup({ 'POST /chat/completions': json({}, 402) }).venice.plan('puerta'), { kind: 'balance' });
-});
-
 test('balance comprueba la clave y suma lo que queda', async () => {
   const { venice } = setup({ 'GET /api_keys/rate_limits': json({ data: { accessPermitted: true, balances: { USD: 5.5, DIEM: 2, BUNDLED_CREDITS: 1 } } }) });
   assert.deepEqual(await venice.balance(), { usd: 6.5, diem: 2, allowed: true });
   const spent = setup({ 'GET /api_keys/rate_limits': json({ data: { accessPermitted: false, balances: { USD: 0 } } }) });
   assert.deepEqual(await spent.venice.balance(), { usd: 0, diem: 0, allowed: false });
   await assert.rejects(setup({ 'GET /api_keys/rate_limits': json({}, 401) }).venice.balance(), { kind: 'key' });
+});
+
+test('una frase se llama como lo que dice: entera, o hasta la última pausa que quepa, sin palabras sueltas al final', () => {
+  const cases = {
+    '¡Que pase el siguiente!': 'Que pase el siguiente', 'Se acabó la fiesta, cada uno a su casa': 'Se acabó la fiesta', '¡Que pase el siguiente, por favor!': 'Que pase el siguiente', 'Gracias, Zaragoza, os quiero mucho': 'Gracias Zaragoza',
+    'Esta noche la ciudad es nuestra': 'Esta noche la ciudad', 'Hola, me llamo Juan y soy el presentador': 'Hola me llamo Juan', "don't let the party stop!": "Don't let the party stop", 'And the winner is... you!': 'And the winner is you', 'Ladies and gentlemen, welcome to the show': 'Ladies and gentlemen',
+    'Supercalifragilisticoespialidoso total': 'Supercalifragilisticoesp', '¡¡!!': 'Frase', '': 'Frase',
+  };
+  for (const [say, name] of Object.entries(cases)) assert.equal(lineName(say), name);
 });

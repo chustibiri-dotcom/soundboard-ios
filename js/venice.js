@@ -1,7 +1,5 @@
-// Cliente de Venice para crear efectos de sonido.
+// Cliente de Venice: preguntar precio, encargar, recoger y ver el saldo. Qué se pide lo decide ai.js.
 // La clave la da la app en cada petición y solo viaja en la cabecera Authorization.
-import { toEnglish, normalize } from './translate.js';
-import { ICONS, isIcon, suggestIcon } from './icons.js';
 
 const BASE = 'https://api.venice.ai/api/v1';
 export const NAME_LENGTH = 24;
@@ -18,6 +16,7 @@ const MESSAGES = {
   network: 'No hay conexión con Venice.',
   request: 'Venice no ha aceptado la petición.',
   slow: 'Venice está tardando más de lo normal. El sonido sigue en marcha.',
+  silent: 'Este modelo no contesta. Prueba otra vez o con otro modelo.',
 };
 const BY_STATUS = { 400: 'request', 401: 'key', 402: 'balance', 403: 'forbidden', 404: 'expired', 408: 'busy', 422: 'content', 429: 'limit', 502: 'busy', 503: 'busy', 504: 'busy' };
 
@@ -26,6 +25,7 @@ export class VeniceError extends Error {
 }
 
 const clamp = (x, min, max) => Math.min(max, Math.max(min, x));
+const PATIENCE = 75000, TRIES = 3; // milésimas que se espera a una voz, y veces que se pide si Venice está lleno
 
 /** Nombre corto para un botón: sin artículo delante ni palabras sueltas al final. */
 export function shortName(text) {
@@ -37,23 +37,16 @@ export function shortName(text) {
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-const PLANNER = `You turn a short description of a sound, usually in Spanish, into settings for a sound-effect generator and a soundboard button.
-Reply with one JSON object and nothing else:
-- "prompt": the sound in English for a text-to-sound-effects model. Say what makes the sound, how it evolves, the material, the space and the recording style. One sentence, 8 to 40 words. Only sounds, never images or story. No music unless asked. If they want someone to say words, quote those words in their original language.
-- "name": label for the button in natural Spanish, keeping the small words, such as "Puerta de castillo" or "Ovni aterrizando". 1 to 4 words, at most ${NAME_LENGTH} characters, only the first letter uppercase.
-- "icon": the one from this list that best shows what makes the sound: ${ICONS.map((i) => i.id).join(', ')}.
-- "seconds": natural length of the sound, a whole number from 1 to 22. A single hit is 1 or 2, a short action 3 to 5, an ambience 12 to 20.
-- "loop": true only for continuous ambiences or backgrounds that should repeat (rain, crowd murmur, engine idling).`;
+const LOOSE = /( (que|de|del|la|el|los|las|un|una|y|o|en|con|a|al|no|se|por|para|es|soy|su|mi|tu|me|te|lo|le|cada|como|si|the|an?|of|to|in|on|and|or|is|are|with|for|my|your|that))+$/i;
+/** Una frase se llama como lo que dice: entera si cabe, y si no, hasta la última pausa que quepa. */
+export function lineName(say) {
+  const parts = String(say).replace(/["«»“”()]+/g, ' ').split(/[¡!¿?.…,;:]+/).map((part) => part.trim().replace(/\s+/g, ' ')).filter(Boolean), whole = parts.join(' ');
+  const fit = (list) => { let name = ''; for (const x of list) { const next = name ? `${name} ${x}` : x; if (next.length > NAME_LENGTH) break; name = next; } return name; };
+  let name = fit(parts); if (name.length < 10 && name !== whole) name = fit(whole.split(' ')).replace(LOOSE, '');
+  name ||= whole.slice(0, NAME_LENGTH) || 'Frase'; return name.charAt(0).toUpperCase() + name.slice(1);
+}
 
-const SCHEMA = {
-  type: 'json_schema',
-  json_schema: { name: 'boton', strict: true, schema: {
-    type: 'object', additionalProperties: false, required: ['prompt', 'name', 'icon', 'seconds', 'loop'],
-    properties: { prompt: { type: 'string' }, name: { type: 'string' }, icon: { type: 'string' }, seconds: { type: 'number' }, loop: { type: 'boolean' } },
-  } },
-};
-
-// Las familias que mejor preparan estas descripciones: nombres naturales, icono acertado y menos de 2 segundos.
+// Las familias que mejor preparan estas descripciones, y en menos de 2 segundos.
 const PLANNERS = [/deepseek.*flash/i, /gemma/i];
 const UNFILTERED = /uncensored|unrestricted|heretic|role-?play/i;
 const MAX_PLAN_COST = 0.001; // dólares por descripción
@@ -88,7 +81,7 @@ export function createVenice({ getKey, fetch = (...a) => globalThis.fetch(...a),
       });
     } catch (error) {
       if (error.name === 'AbortError') throw error;
-      throw new VeniceError('network');
+      throw new VeniceError(error.name === 'TimeoutError' ? 'silent' : 'network');
     }
     if (response.ok) return response;
     const kind = BY_STATUS[response.status] ?? 'server';
@@ -96,27 +89,27 @@ export function createVenice({ getKey, fetch = (...a) => globalThis.fetch(...a),
     throw new VeniceError(kind, detail);
   }
 
-  async function effectModels() {
-    const { data } = await (await call('/models?type=music', { needsKey: false })).json();
-    const rank = (id) => { const i = [/elevenlabs.*sound-effects/, /sound-?effects/, /mmaudio/].findIndex((r) => r.test(id)); return i < 0 ? 9 : i; };
-    return data
-      .filter(({ id, model_spec: s }) => /sound-?effects?|sfx|mmaudio|text-to-audio/i.test(id) && !s.offline && !s.voice_changer && !s.voices?.length)
-      .sort((a, b) => rank(a.id) - rank(b.id))
-      .map(({ id, model_spec: s }) => ({
-        id, name: s.name ?? id, loop: s.supports_loop === true, options: s.duration_options,
-        min: Math.ceil(s.min_duration ?? 1), max: Math.floor(s.max_duration ?? 22),
-        timed: Boolean(s.min_duration || s.max_duration || s.duration_options?.length),
-        minPrompt: s.min_prompt_length ?? 10, maxPrompt: s.prompt_character_limit ?? 450,
-      }));
+  /** Los modelos de música, efectos y voz que Venice ofrece ahora mismo. `now`: contestan al momento, sin encargo. */
+  async function models() {
+    const list = async (type) => (await (await call(`/models?type=${type}`, { needsKey: false })).json()).data.filter(({ model_spec: s }) => !s.offline && !s.voice_changer).map(({ id, created, model_spec }) => ({ id, created, ...model_spec }));
+    const [made, spoken] = await Promise.all([list('music'), list('tts')]), twice = new Set(spoken.map((m) => `${m.id}-studio`));
+    return [...made.filter((m) => !twice.has(m.id)), ...spoken.map((m) => ({ ...m, now: true }))];
   }
 
-  const secondsFor = (model, seconds) => (model.options?.length
-    ? model.options.map(Number).reduce((a, b) => (Math.abs(b - seconds) < Math.abs(a - seconds) ? b : a))
-    : clamp(Math.round(seconds), model.min, model.max));
+  /** Dice una frase y devuelve el audio. Solo se insiste si Venice está lleno: entonces no la ha dicho ni la ha cobrado. */
+  async function speak(body) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await call('/audio/speech', { body, signal: AbortSignal.timeout?.(PATIENCE) }), mime = (response.headers.get('content-type') ?? '').split(';')[0];
+        if (!/^(audio|application\/octet)/.test(mime)) throw new VeniceError('server');
+        return { bytes: await response.arrayBuffer(), mime };
+      } catch (error) { if (attempt >= TRIES || !['limit', 'busy'].includes(error.kind)) throw error; }
+      await wait(2000 * attempt);
+    }
+  }
 
-  /** Precio en dólares de un sonido, o null si no se puede saber. */
-  async function price(model, seconds) {
-    const body = { model: model.id, ...(model.timed && { duration_seconds: secondsFor(model, seconds) }) };
+  /** Precio en dólares, o null si no se puede saber. */
+  async function quote(body) {
     const id = JSON.stringify(body);
     if (!prices.has(id)) {
       try { prices.set(id, (await (await call('/audio/quote', { body, needsKey: false })).json()).quote); } catch { return null; }
@@ -124,17 +117,10 @@ export function createVenice({ getKey, fetch = (...a) => globalThis.fetch(...a),
     return prices.get(id);
   }
 
-  /** Encola un sonido. Se cobra aquí: nunca se reintenta solo. */
-  async function queue({ model, prompt, seconds, loop = false }) {
-    let text = prompt.trim();
-    if (text.length < model.minPrompt) text = `${text} sound effect`;
-    const response = await call('/audio/queue', { body: {
-      model: model.id, prompt: text.slice(0, model.maxPrompt),
-      ...(model.timed && { duration_seconds: secondsFor(model, seconds) }),
-      ...(loop && model.loop && { loop: true }),
-    } });
-    const { queue_id } = await response.json();
-    return { model: model.id, queue_id };
+  /** Encarga un sonido. Se cobra aquí: nunca se reintenta solo. */
+  async function queue(body) {
+    const { queue_id } = await (await call('/audio/queue', { body })).json();
+    return { model: body.model, queue_id };
   }
 
   /** Espera a que el sonido esté listo. Los cortes de red no lo dan por perdido: ya está pagado. */
@@ -170,29 +156,16 @@ export function createVenice({ getKey, fetch = (...a) => globalThis.fetch(...a),
     return textModel;
   }
 
-  /** De «una puerta vieja que chirría» a { prompt, name, icon, seconds, loop }. */
-  async function plan(text) {
-    const request = text.trim();
-    const local = { prompt: `${toEnglish(request).text}. ${request}`, name: shortName(request), icon: suggestIcon(request), seconds: 5, loop: false };
-    try {
-      const model = await planner();
-      const response = await call('/chat/completions', { signal: AbortSignal.timeout?.(15000), body: {
-        model: model.id, temperature: 0.4, max_completion_tokens: 400, response_format: SCHEMA,
-        ...(model.reasons && { reasoning_effort: 'none' }),
-        venice_parameters: { include_venice_system_prompt: false, strip_thinking_response: true },
-        messages: [{ role: 'system', content: PLANNER }, { role: 'user', content: request }],
-      } });
-      const content = (await response.json()).choices?.[0]?.message?.content ?? '';
-      const found = JSON.parse(content.slice(content.indexOf('{'), content.lastIndexOf('}') + 1));
-      if (typeof found.prompt !== 'string' || found.prompt.trim().length < 3) return local;
-      return {
-        prompt: found.prompt.trim(), name: typeof found.name === 'string' && normalize(found.name) ? shortName(found.name) : local.name,
-        icon: isIcon(found.icon) ? found.icon : local.icon, seconds: clamp(Math.round(Number(found.seconds) || local.seconds), 1, 22), loop: found.loop === true,
-      };
-    } catch (error) {
-      if (error.kind === 'key' || error.kind === 'balance') throw error;
-      return local;
-    }
+  /** Pregunta a un modelo de texto y devuelve su respuesta con la forma de `schema`. */
+  async function ask(system, schema, text) {
+    const model = await planner(), response = await call('/chat/completions', { signal: AbortSignal.timeout?.(15000), body: {
+      model: model.id, temperature: 0.4, max_completion_tokens: 400, response_format: { type: 'json_schema', json_schema: { name: 'respuesta', strict: true, schema } },
+      ...(model.reasons && { reasoning_effort: 'none' }),
+      venice_parameters: { include_venice_system_prompt: false, strip_thinking_response: true },
+      messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
+    } });
+    const content = (await response.json()).choices?.[0]?.message?.content ?? '';
+    return JSON.parse(content.slice(content.indexOf('{'), content.lastIndexOf('}') + 1));
   }
 
   /** Comprueba la clave y devuelve lo que se puede gastar con ella. */
@@ -202,5 +175,5 @@ export function createVenice({ getKey, fetch = (...a) => globalThis.fetch(...a),
     return { usd: (b.USD ?? 0) + (b.BUNDLED_CREDITS ?? 0), diem: b.DIEM ?? 0, allowed: data?.accessPermitted !== false };
   }
 
-  return { effectModels, price, queue, collect, finish, plan, balance };
+  return { models, speak, quote, queue, collect, finish, ask, balance };
 }

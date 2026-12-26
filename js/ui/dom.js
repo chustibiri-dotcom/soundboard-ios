@@ -10,6 +10,7 @@ export function h(tag, props, ...children) {
     if (value === undefined || value === null || value === false) continue;
     if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
     else if (key === 'value') el.value = value;
+    else if (key === 'style') el.style.cssText = value; // como atributo no lo deja la política de seguridad de la página
     else el.setAttribute(key, value === true ? '' : value);
   }
   el.append(...children.flat(3).filter((c) => c !== undefined && c !== null && c !== false));
