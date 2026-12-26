@@ -14,7 +14,8 @@ const reveal = (strip) => { const on = strip.querySelector('[aria-pressed=true]'
 export function phraseFields(app, { made, onlanguage, onchange }) {
   const { settings } = app, el = h('div', { style: 'display:contents' }), draft = made ? readHow(made.how) : last; let language = made?.language ?? settings.get('language'), touched = Boolean(made), m = null, shown = '', before = made;
   const languages = pick(LANGUAGES, language, (id) => { touched = true; settings.set('language', id); speak(id); }, { 'aria-label': 'Idioma' });
-  const voiceKey = () => `${m.id}·${language}`, voice = () => voiceIn(m, language, before?.voice ?? settings.get('voices')[voiceKey()]), accent = () => { const all = accentsFor(m, language), saved = before?.accent ?? settings.get('accents')[language]; return (all.find(([id]) => id === saved) ?? all[0])?.[0] ?? null; };
+  /** La voz elegida para este idioma o, si no se ha elegido, la del otro: casi todos los modelos usan las mismas. */
+  const voiceKey = (id = language) => `${m.id}·${id}`, liked = () => { const all = settings.get('voices'); return all[voiceKey()] ?? LANGUAGES.map(([id]) => all[voiceKey(id)]).find(Boolean); }, voice = () => voiceIn(m, language, before?.voice ?? liked()), accent = () => { const all = accentsFor(m, language), saved = before?.accent ?? settings.get('accents')[language]; return (all.find(([id]) => id === saved) ?? all[0])?.[0] ?? null; };
   function speak(id) { if (id === language) return; language = id; languages.set(id); onlanguage(); }
 
   function how() {
@@ -39,7 +40,7 @@ export function phraseFields(app, { made, onlanguage, onchange }) {
     listen(text) { if (!touched) speak(isEnglish(text) ? 'en' : settings.get('language')); },
     fit(next) {
       const mark = JSON.stringify([next.id, language, next.voices]); if (mark === shown) return; m = next; shown = mark;
-      el.replaceChildren(...[how(), cast()].filter(Boolean)); requestAnimationFrame(() => el.querySelectorAll('.cast .scroll').forEach(reveal));
+      el.replaceChildren(...[how(), cast()].filter(Boolean)); requestAnimationFrame(() => el.querySelectorAll('.scroll').forEach(reveal));
     },
     /** Lo elegido, sin lo que este modelo no admite. */
     order() { const ways = m ? waysFor(m) : []; return { language, ...(m && { how: ways.length ? writeHow(ways.some(([id]) => id === draft.way) ? draft.way : null, draft.own) : '', accent: accent(), voice: voice() }) }; },

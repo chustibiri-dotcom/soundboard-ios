@@ -230,6 +230,13 @@ test('una frase en inglés y a su manera: se traduce, suena al llegar y se puede
   await openAi(page, 'frase'); assert.equal(await page.inputValue('#prompt'), ''); assert.equal(await page.getAttribute('dialog [aria-label=Idioma] [data-value=en]', 'aria-pressed'), 'true', 'el idioma se recuerda'); assert.equal(await page.locator('dialog [aria-label="Voz de hombre"] [aria-pressed=true]').textContent(), 'Puck · animada', 'y la voz');
 }, { keys: { venice: 'buena' } });
 
+test('la voz elegida sigue al cambiar de idioma, y lo marcado se ve aunque quede a la derecha', IPHONE, async (page) => {
+  const seen = (group) => page.waitForFunction((group) => { const strip = document.querySelector(`dialog [aria-label="${group}"]`), on = strip?.querySelector('[aria-pressed=true]')?.getBoundingClientRect(), box = strip?.getBoundingClientRect(); return on && on.left >= box.left - 1 && on.right <= box.right + 1; }, group);
+  await openAi(page, 'frase'); await chip(page, 'Voz de hombre', 'Charon'); await chip(page, 'Cómo lo dice', 'Con maldad'); await page.tap('dialog [aria-label=Idioma] [data-value=en]'); await page.waitForFunction(() => /Americano/.test(document.querySelector('dialog .body').textContent));
+  assert.equal(await page.locator('dialog [aria-label="Voz de hombre"] [aria-pressed=true]').textContent(), 'Charon · grave'); await seen('Voz de hombre'); await seen('Cómo lo dice');
+  await chip(page, 'Voz de mujer', 'Leda'); await page.tap('dialog [aria-label=Idioma] [data-value=es]'); await page.waitForFunction(() => /De España/.test(document.querySelector('dialog .body').textContent)); assert.equal(await page.locator('dialog [aria-label="Voz de hombre"] [aria-pressed=true]').textContent(), 'Charon · grave', 'cada idioma recuerda la suya');
+}, { keys: { venice: 'buena' } });
+
 test('una frase en español, con la manera de la lista y su acento, y sin preguntar nada a nadie', IPHONE, async (page, { log }) => {
   await openAi(page, 'frase'); await page.fill('#prompt', '¡Que pase el siguiente!'); await chip(page, 'Cómo lo dice', 'Gritando'); await chip(page, 'Acento', 'Argentino'); await create(page, 1);
   const [order] = spoken(log); assert.equal(order.input, '¡Que pase el siguiente!'); assert.match(order.prompt, /^Argentine speaker.*: shouting/); assert.ok(!log.includes('/chat/completions'));

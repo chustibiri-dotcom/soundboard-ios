@@ -1,6 +1,6 @@
 // Hace que la botonera funcione sin conexión.
 // VERSION y SHELL los escribe «npm run preparar»; no se tocan a mano.
-const VERSION = '2997fff8be66';
+const VERSION = '74133f341071';
 const SHELL = [
  "./",
  "manifest.webmanifest",
